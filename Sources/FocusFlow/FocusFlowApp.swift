@@ -288,6 +288,14 @@ private struct WindowLauncherBridge: View {
                 timerVM.openCompletionWindow = {
                     WindowPolicyManager.shared.prepareToOpen()
                     openWindow(id: "session-complete")
+                    // Bring an already-open block-end window to the foreground on the active Space,
+                    // since SwiftUI's openWindow does not re-fire onAppear for an existing window.
+                    DispatchQueue.main.async {
+                        let compact = timerVM.lastCompletionWasBreak || timerVM.isWakeRecoveryActive
+                        if let window = BlockEndWindowPresenter.sessionCompleteWindow() {
+                            BlockEndWindowPresenter.present(window, compact: compact)
+                        }
+                    }
                 }
                 timerVM.requestAppActivation = {
                     WindowPolicyManager.shared.prepareToOpen()

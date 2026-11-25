@@ -1679,8 +1679,8 @@ extension MenuBarPopoverView {
             selectedProject: $vm.selectedProject,
             showSessionComplete: timerVM.showSessionComplete,
             onLogBlock: {
-                timerVM.openCompletionWindow?()
-                timerVM.requestAppActivation?()
+                timerVM.showSessionComplete = true
+                timerVM.showCompletionWindow()
             },
             onTakeBreak: {
                 timerVM.continueAfterCompletion(action: .takeBreak(duration: 300))

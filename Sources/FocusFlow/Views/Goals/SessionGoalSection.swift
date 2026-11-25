@@ -16,9 +16,21 @@ struct SessionGoalSection: View {
 
     @Query(sort: \ProjectGoal.deadline) private var goals: [ProjectGoal]
 
+    /// Active goals for this project with at least one key result that is still open
+    /// (or was contributed to in this block so the user can see "+N this block" and undo).
+    static func visibleKeyResults(of goal: ProjectGoal, sessionID: UUID) -> [GoalKeyResult] {
+        goal.sortedKeyResults.filter { kr in
+            kr.done < kr.target || kr.entries.contains { $0.sessionID == sessionID }
+        }
+    }
+
     private var relevant: [ProjectGoal] {
         guard let projectID else { return [] }
-        return goals.filter { $0.status == .active && $0.projectID == projectID && !$0.keyResults.isEmpty }
+        return goals.filter {
+            $0.status == .active
+                && $0.projectID == projectID
+                && !Self.visibleKeyResults(of: $0, sessionID: sessionID).isEmpty
+        }
     }
 
     var body: some View {
@@ -53,7 +65,8 @@ private struct SessionGoalCard: View {
                     .foregroundStyle(LiquidDesignTokens.Surface.onSurfaceMuted)
                     .monospacedDigit()
             }
-            ForEach(Array(zip(goal.sortedKeyResults, summary.keyResults)), id: \.0.id) { pair in
+            let visibleIDs = Set(SessionGoalSection.visibleKeyResults(of: goal, sessionID: sessionID).map(\.id))
+            ForEach(Array(zip(goal.sortedKeyResults, summary.keyResults)).filter { visibleIDs.contains($0.0.id) }, id: \.0.id) { pair in
                 SessionKeyResultRow(keyResult: pair.0, pace: pair.1, sessionID: sessionID,
                                     loggedByTask: taskLinkedResultIDs.contains(pair.0.id))
             }

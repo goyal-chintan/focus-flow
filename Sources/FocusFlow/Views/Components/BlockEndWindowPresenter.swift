@@ -21,7 +21,16 @@ enum BlockEndWindowPresenter {
         return NSRect(x: visible.midX - w / 2, y: visible.midY - h / 2, width: w, height: h)
     }
 
+    static func sessionCompleteWindow(in windows: [NSWindow] = NSApplication.shared.windows) -> NSWindow? {
+        windows.first { $0.identifier?.rawValue.contains("session-complete") == true }
+            ?? windows.last { $0.title == "Block complete" && $0.isVisible }
+            ?? windows.last { $0.title == "Block complete" }
+    }
+
     static func present(_ window: NSWindow, compact: Bool = false) {
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
         window.collectionBehavior.insert([.moveToActiveSpace, .fullScreenAuxiliary])
         window.level = .floating
         window.styleMask.insert(.resizable)
