@@ -18,37 +18,42 @@ struct PopoverGoalHero: View {
         let done = timerVM.goalProgressSeconds(now: now)
         let tier = timerVM.goalPacing(now: now).tier
         let met = goal.seconds > 0 && done >= goal.seconds
-        return VStack(spacing: 10) {
+        return VStack(spacing: 12) {
             PaceRing(
                 done: done,
                 target: goal.seconds,
                 tier: tier,
-                size: 132,
-                lineWidth: 7,
+                size: 144,
+                lineWidth: 6,
                 showsTime: false,
+                showsDial: true,
                 centerTitle: met ? nil : FFFormat.duration(goal.seconds - done),
                 centerSubtitle: met ? nil : "to go"
             )
             HStack(spacing: 6) {
                 Text(goal.label)
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if met || tier != .unknown {
                     Text("·")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.tertiary)
                     PaceDot(tier: tier, met: met, size: 7)
                     Text(PopoverGoalHero.paceLine(tier, met: met))
-                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
                         .foregroundStyle(met ? FFPalette.goal : .secondary)
                         .lineLimit(1)
                 }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color.primary.opacity(0.05)))
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
             PopoverPlanStrip()
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 4)
+        .padding(.top, 2)
         .padding(.bottom, 2)
         .accessibilityIdentifier("popover.goalHero")
     }
