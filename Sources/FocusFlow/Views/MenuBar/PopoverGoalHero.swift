@@ -20,37 +20,36 @@ struct PopoverGoalHero: View {
         let met = goal.seconds > 0 && done >= goal.seconds
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 14) {
-                VStack(spacing: 4) {
-                    PaceRing(done: done, target: goal.seconds, tier: tier, size: 66, lineWidth: 6)
-                    Text(goal.label)
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: 84)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(PopoverGoalHero.eyebrow(goal.scope))
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .tracking(1.2)
-                        .foregroundStyle(.secondary)
+                PaceRing(done: done, target: goal.seconds, tier: tier, size: 58, lineWidth: 5.5, showsTime: false)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(goal.label)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if met || tier != .unknown {
+                            HStack(spacing: 5) {
+                                PaceDot(tier: tier, met: met, size: 7)
+                                Text(PopoverGoalHero.paceLine(tier, met: met))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
                     Text(met ? "Target reached" : "\(FFFormat.duration(goal.seconds - done)) to go")
-                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .font(.system(size: 19, weight: .bold, design: .rounded))
                         .foregroundStyle(met ? FFPalette.goal : .primary)
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                    if met || tier != .unknown {
-                        HStack(spacing: 6) {
-                            PaceDot(tier: tier, met: met, size: 7)
-                            Text(PopoverGoalHero.paceLine(tier, met: met))
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
+                    Text("\(FFFormat.duration(done)) of \(FFFormat.compactDuration(goal.seconds))")
+                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
                 }
-                Spacer(minLength: 0)
             }
             PopoverPlanStrip()
         }
