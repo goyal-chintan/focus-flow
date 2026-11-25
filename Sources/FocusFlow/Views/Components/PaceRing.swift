@@ -12,6 +12,9 @@ struct PaceRing: View {
     var lineWidth: CGFloat = 6
     /// Inside the ring: "50m / of 2h" (popover) or the percent (Today).
     var showsTime = true
+    /// Optional custom hero text inside the ring (e.g. "1h 55m" / "to go").
+    var centerTitle: String? = nil
+    var centerSubtitle: String? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -93,6 +96,21 @@ struct PaceRing: View {
             Image(systemName: "checkmark")
                 .font(.system(size: size * 0.26, weight: .semibold))
                 .foregroundStyle(FFPalette.goal)
+        } else if let centerTitle {
+            VStack(spacing: 2) {
+                Text(centerTitle)
+                    .font(.system(size: size * 0.21, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                if let centerSubtitle {
+                    Text(centerSubtitle)
+                        .font(.system(size: max(10, size * 0.095), weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, lineWidth + 6)
         } else if showsTime {
             VStack(spacing: 0) {
                 Text(FFFormat.duration(done))

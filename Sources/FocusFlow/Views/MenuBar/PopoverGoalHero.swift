@@ -18,50 +18,38 @@ struct PopoverGoalHero: View {
         let done = timerVM.goalProgressSeconds(now: now)
         let tier = timerVM.goalPacing(now: now).tier
         let met = goal.seconds > 0 && done >= goal.seconds
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 14) {
-                PaceRing(done: done, target: goal.seconds, tier: tier, size: 58, lineWidth: 5.5, showsTime: false)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(goal.label)
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if met || tier != .unknown {
-                            HStack(spacing: 5) {
-                                PaceDot(tier: tier, met: met, size: 7)
-                                Text(PopoverGoalHero.paceLine(tier, met: met))
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                    Text(met ? "Target reached" : "\(FFFormat.duration(goal.seconds - done)) to go")
-                        .font(.system(size: 19, weight: .bold, design: .rounded))
-                        .foregroundStyle(met ? FFPalette.goal : .primary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                    Text("\(FFFormat.duration(done)) of \(FFFormat.compactDuration(goal.seconds))")
+        return VStack(spacing: 10) {
+            PaceRing(
+                done: done,
+                target: goal.seconds,
+                tier: tier,
+                size: 132,
+                lineWidth: 7,
+                showsTime: false,
+                centerTitle: met ? nil : FFFormat.duration(goal.seconds - done),
+                centerSubtitle: met ? nil : "to go"
+            )
+            HStack(spacing: 6) {
+                Text(goal.label)
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if met || tier != .unknown {
+                    Text("·")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    PaceDot(tier: tier, met: met, size: 7)
+                    Text(PopoverGoalHero.paceLine(tier, met: met))
                         .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                        .foregroundStyle(met ? FFPalette.goal : .secondary)
                         .lineLimit(1)
                 }
             }
             PopoverPlanStrip()
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: LiquidDesignTokens.CornerRadius.md, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: LiquidDesignTokens.CornerRadius.md, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
+        .frame(maxWidth: .infinity)
+        .padding(.top, 4)
+        .padding(.bottom, 2)
         .accessibilityIdentifier("popover.goalHero")
     }
 
