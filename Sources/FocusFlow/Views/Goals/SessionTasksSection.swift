@@ -58,12 +58,12 @@ struct SessionTasksSection: View {
         return 1
     }
 
-    /// This project's active count goals, for "Counts toward".
+    /// This project's active, unfinished count goals, for "Counts toward".
     private var projectResults: [GoalKeyResult] {
         guard let projectID else { return [] }
         return goals.filter { $0.status == .active && $0.projectID == projectID }
             .flatMap(\.sortedKeyResults)
-            .filter { $0.kind == .count }
+            .filter { $0.kind == .count && $0.done < $0.target }
     }
 
     /// Your pick, else the block task's goal, else the project's only goal.

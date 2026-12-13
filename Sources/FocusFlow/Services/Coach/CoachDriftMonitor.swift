@@ -192,6 +192,10 @@ struct DriftMonitor: Sendable {
         }
     }
 
+    mutating func clearDerailer(named name: String) {
+        samples.removeAll { $0.kind == .derailer(name: name) }
+    }
+
     /// A focus block started: drift is over.
     mutating func reset() {
         samples.removeAll()

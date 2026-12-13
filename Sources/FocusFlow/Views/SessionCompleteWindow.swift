@@ -877,10 +877,9 @@ struct SessionCompleteWindowView: View {
     private func bringWindowToFront() {
         let compact = isBreakCompletion || timerVM.isWakeRecoveryActive
         DispatchQueue.main.async {
-            let windows = NSApplication.shared.windows
-            let window = windows.first { $0.identifier?.rawValue.contains("session-complete") == true }
-                ?? windows.last { $0.title == "Block complete" && $0.isVisible }
-            if let window { BlockEndWindowPresenter.present(window, compact: compact) }
+            if let window = BlockEndWindowPresenter.sessionCompleteWindow() {
+                BlockEndWindowPresenter.present(window, compact: compact)
+            }
         }
     }
 }

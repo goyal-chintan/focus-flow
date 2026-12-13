@@ -118,6 +118,15 @@ struct FocusFlowApp: App {
             // Rescue loop: ambient drift counter while drifting in a focus window.
             if let driftText = timerVM.driftMenuBarText {
                 DriftMenuBarCounter(text: driftText)
+            } else if let push = idlePush {
+                // Coach push (9 Dec 2026): "X 12m · 175m to go", "175m to go · start 5?", a line.
+                Text(push.menuText)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(push.isUrgent ? FFPalette.atRisk : Color.primary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel("Focus coach: \(push.menuText)")
             }
 
             if timerVM.isBlockingActive {
@@ -146,6 +155,12 @@ struct FocusFlowApp: App {
             }
         }
         .font(.system(size: 12, weight: .medium, design: .rounded))
+    }
+
+    /// The coach's push while idle (not in a block, a break or its overtime).
+    private var idlePush: CoachPush? {
+        guard timerVM.state == .idle, !timerVM.isOvertime, !timerVM.isBreakOvertime else { return nil }
+        return timerVM.coachPush
     }
 
     private var liveStatusText: String? {
@@ -212,10 +227,12 @@ private struct AppLaunchBridge: View {
                     WindowPolicyManager.shared.prepareToOpen()
                     openSettings()
                 }
-                // Rescue loop: full-screen pause screen host and the ⌃⌥Space starter shortcut.
+                #if DEBUG
+                // Explicit preview only. Production coaching has no full-screen host.
                 if timerVM.pauseScreenHost == nil {
                     timerVM.pauseScreenHost = PauseScreenController(timerVM: timerVM, modelContainer: modelContext.container)
                 }
+                #endif
                 if timerVM.hotkeyRegistrar == nil {
                     timerVM.hotkeyRegistrar = CoachGlobalHotkey.shared
                 }
@@ -288,6 +305,14 @@ private struct WindowLauncherBridge: View {
                 timerVM.openCompletionWindow = {
                     WindowPolicyManager.shared.prepareToOpen()
                     openWindow(id: "session-complete")
+                    // Bring an already-open block-end window to the foreground on the active Space,
+                    // since SwiftUI's openWindow does not re-fire onAppear for an existing window.
+                    DispatchQueue.main.async {
+                        let compact = timerVM.lastCompletionWasBreak || timerVM.isWakeRecoveryActive
+                        if let window = BlockEndWindowPresenter.sessionCompleteWindow() {
+                            BlockEndWindowPresenter.present(window, compact: compact)
+                        }
+                    }
                 }
                 timerVM.requestAppActivation = {
                     WindowPolicyManager.shared.prepareToOpen()

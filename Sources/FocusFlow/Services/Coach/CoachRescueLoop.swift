@@ -176,13 +176,8 @@ enum CoachRescueCadence {
         return base > lastBase && elapsed >= minimumGap
     }
 
-    /// Surfaces a level allows before guardrails: L1–L2 menu bar or panel; L3 adds the pause screen.
-    static func candidateSurfaces(level: DriftLevel, panelEnabled: Bool, pauseScreenAllowed: Bool) -> [CoachSurface] {
-        guard level > .ok else { return [.silent] }
-        var surfaces: [CoachSurface] = [.silent]
-        if panelEnabled { surfaces.append(.panel) }
-        if level == .spiral && pauseScreenAllowed { surfaces.append(.strongWindow) }
-        return surfaces
+    static func candidateSurfaces(level: DriftLevel, panelEnabled: Bool) -> [CoachSurface] {
+        level > .ok && panelEnabled ? [.silent, .panel] : [.silent]
     }
 }
 

@@ -110,13 +110,6 @@ final class SettingsViewTests: XCTestCase {
 
     // MARK: Coach rescue
 
-    func testPauseScreenOffOfferOnlyForSofterStylesWhileOn() {
-        XCTAssertTrue(CoachSettingsTab.shouldOfferPauseScreenOff(style: .gentle, pauseScreenEnabled: true))
-        XCTAssertTrue(CoachSettingsTab.shouldOfferPauseScreenOff(style: .data, pauseScreenEnabled: true))
-        XCTAssertFalse(CoachSettingsTab.shouldOfferPauseScreenOff(style: .challenger, pauseScreenEnabled: true))
-        XCTAssertFalse(CoachSettingsTab.shouldOfferPauseScreenOff(style: .gentle, pauseScreenEnabled: false))
-    }
-
     func testStarterBlockDefaultsToFiveMinutes() {
         XCTAssertEqual(AppSettings().coachStarterBlockMinutes, 5)
     }

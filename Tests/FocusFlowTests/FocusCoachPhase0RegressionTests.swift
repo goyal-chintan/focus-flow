@@ -69,7 +69,7 @@ final class FocusCoachPhase0RegressionTests: XCTestCase {
 
     func testOffForTodaySnoozeIsNotShortenedByOutcomeRecording() throws {
         let container = try makeInMemoryContainer()
-        let vm = TimerViewModel()
+        let vm = TimerViewModel(defaults: cleanDefaults("offDuty"))
         vm.systemIdleSecondsProvider = { 0 } // at the desk (v4 presence gate)
         vm.coachExploreSizes = false
         vm.configure(modelContext: container.mainContext)

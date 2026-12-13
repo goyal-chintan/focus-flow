@@ -236,8 +236,8 @@ final class NotchController: NotchHosting {
             log: { [weak self] in
                 // Same as the popover's "Log this block": the block-end window.
                 self?.collapse()
-                vm.openCompletionWindow?()
-                vm.requestAppActivation?()
+                vm.showSessionComplete = true
+                vm.showCompletionWindow()
             },
             // Same as the popover's "Block interrupted" banner.
             resumeRecovery: { [weak self] in self?.collapse(); vm.resumeFromRecovery() },

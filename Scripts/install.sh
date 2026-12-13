@@ -133,7 +133,7 @@ ok "Bundle $VERSION ($BUILD_NUMBER, $COMMIT) signed with \"$CODESIGN_IDENTITY\""
 # ── 5. Quit the running copy ─────────────────────────────────────────────────
 # Ask politely first so the app saves its session checkpoint; force only if it hangs.
 if pgrep -x "$APP_NAME" >/dev/null 2>&1; then
-    info "Quitting the running $APP_NAME…"
+    info "Quitting the running ${APP_NAME}…"
     osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
     i=0
     while pgrep -x "$APP_NAME" >/dev/null 2>&1 && [ "$i" -lt 20 ]; do

@@ -25,5 +25,27 @@ final class BlockEndWindowTests: XCTestCase {
         XCTAssertTrue(view.contains("BlockEndWindowPresenter.present("))
         XCTAssertFalse(view.contains("window.center()"), "center() kept it on whatever screen it was last on")
         XCTAssertFalse(view.contains(".frame(maxHeight: 620)"), "The content fills the window, not a 620 pt cap")
+        XCTAssertTrue(app.contains("BlockEndWindowPresenter.present("), "Re-opening an already-open window still brings it to front")
+    }
+
+    func testCompletedKeyResultsFromEarlierSessionsAreHiddenInBlockEndLog() {
+        let projectID = UUID()
+        let currentSessionID = UUID()
+        let previousSessionID = UUID()
+        let goal = ProjectGoal(title: "Ship", projectID: projectID, deadline: Date().addingTimeInterval(86_400))
+
+        let completedEarlier = GoalKeyResult(title: "Earlier", kind: .count, target: 2, order: 0)
+        completedEarlier.entries.append(GoalProgressEntry(amount: 2, sessionID: previousSessionID))
+
+        let completedThisBlock = GoalKeyResult(title: "This block", kind: .count, target: 2, order: 1)
+        completedThisBlock.entries.append(GoalProgressEntry(amount: 2, sessionID: currentSessionID))
+
+        let stillOpen = GoalKeyResult(title: "Open", kind: .count, target: 5, order: 2)
+        stillOpen.entries.append(GoalProgressEntry(amount: 1, sessionID: previousSessionID))
+
+        goal.keyResults = [completedEarlier, completedThisBlock, stillOpen]
+
+        let visible = SessionGoalSection.visibleKeyResults(of: goal, sessionID: currentSessionID)
+        XCTAssertEqual(visible.map(\.title), ["This block", "Open"])
     }
 }

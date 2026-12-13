@@ -85,7 +85,8 @@ final class AppSettings {
 
     // Rescue loop (docs/plans/2026-10-17-coach-rescue-loop-design.md)
     var coachShowDriftInMenuBar: Bool = true
-    var coachPauseScreenEnabled: Bool = true
+    /// Retained for old stores only. No style or preference can enable automatic full screen.
+    var coachPauseScreenEnabled: Bool = false
     var coachStarterBlockMinutes: Int = 5
     var coachGlobalHotkeyEnabled: Bool = true
 
@@ -162,7 +163,7 @@ final class AppSettings {
         self.coachMyWhyText = ""
         self.dailyStretchGoal = 9000
         self.coachShowDriftInMenuBar = true
-        self.coachPauseScreenEnabled = true
+        self.coachPauseScreenEnabled = false
         self.coachStarterBlockMinutes = 5
         self.coachGlobalHotkeyEnabled = true
     }

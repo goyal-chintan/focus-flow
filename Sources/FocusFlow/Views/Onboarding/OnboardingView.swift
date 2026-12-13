@@ -159,7 +159,7 @@ struct OnboardingView: View {
         switch step {
         case .meet, .what: "Pick one goal. It becomes your #1, and it gets my full attention."
         case .measure: "Give me something to count and a date. I'll track it and turn it into a small step each day."
-        case .when: "I'll only speak up in these times, and never more than 3 times a day."
+        case .when: "These times guide my start suggestions. Small drift reminders can also appear outside them."
         case .plan:
             switch draft.ending(now: now) {
             case .startNow(let window): "You're in your \(OnboardingDraft.label(window)) time right now. Let's use it."

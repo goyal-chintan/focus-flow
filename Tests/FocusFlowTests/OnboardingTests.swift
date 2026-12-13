@@ -247,7 +247,7 @@ final class OnboardingTests: XCTestCase {
         XCTAssertEqual(settings.coachOwnWorkWindows.map(\.label), ["22:00–24:00"])
         XCTAssertEqual(settings.coachMyWhyLines, ["Ship by December", "A better role by March"])
         XCTAssertEqual(settings.coachStyle, .data)
-        XCTAssertFalse(settings.coachPauseScreenEnabled, "The pause screen is Challenger's")
+        XCTAssertFalse(settings.coachPauseScreenEnabled, "Choosing a style never turns on full screen")
         XCTAssertEqual(settings.onboardingCompletedAt, at(15))
         XCTAssertEqual(settings.dailyFocusGoal, 90 * 60, "Own work sets the daily goal")
         XCTAssertGreaterThanOrEqual(settings.dailyStretchGoal, settings.dailyFocusGoal)

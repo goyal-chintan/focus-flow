@@ -463,6 +463,22 @@ private struct IdlePopoverContent: View {
                 PopoverGoalHero()
                     .padding(.horizontal, LiquidDesignTokens.Padding.popoverHorizontal)
                     .padding(.top, 16)
+                // The coach's push (9 Dec 2026): what's slipping, and a line to sit with.
+                // Tonight's contract (audit 2026-12-09): what you committed, and the 14-day count.
+                if let card = timerVM.contractCard {
+                    PopoverContractCard(card: card, onCommit: { timerVM.commitContract(.committed) })
+                        .padding(.horizontal, LiquidDesignTokens.Padding.popoverHorizontal)
+                        .padding(.top, 12)
+                }
+                if let push = timerVM.coachPush {
+                    PopoverPushCard(
+                        push: push,
+                        onFix: push.fixesSensing ? { timerVM.fixContractSensing() } : nil,
+                        onHide: push.fixesSensing ? { timerVM.hideContractSensingToday() } : nil
+                    )
+                        .padding(.horizontal, LiquidDesignTokens.Padding.popoverHorizontal)
+                        .padding(.top, 12)
+                }
             }
 
             VStack(alignment: .leading, spacing: 14) {
@@ -1679,8 +1695,8 @@ extension MenuBarPopoverView {
             selectedProject: $vm.selectedProject,
             showSessionComplete: timerVM.showSessionComplete,
             onLogBlock: {
-                timerVM.openCompletionWindow?()
-                timerVM.requestAppActivation?()
+                timerVM.showSessionComplete = true
+                timerVM.showCompletionWindow()
             },
             onTakeBreak: {
                 timerVM.continueAfterCompletion(action: .takeBreak(duration: 300))

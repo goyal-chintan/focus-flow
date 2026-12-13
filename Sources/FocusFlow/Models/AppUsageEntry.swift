@@ -223,19 +223,7 @@ final class AppUsageEntry {
     }
 
     static func isBrowserBundleIdentifier(_ bundleIdentifier: String?) -> Bool {
-        guard let bundleIdentifier else { return false }
-        let id = bundleIdentifier.lowercased()
-        let knownBrowserBundleIDs: Set<String> = [
-            "com.apple.safari",
-            "com.google.chrome",
-            "company.thebrowser.browser",
-            "org.mozilla.firefox",
-            "com.microsoft.edgemac",
-            "com.operasoftware.opera"
-        ]
-        if knownBrowserBundleIDs.contains(id) { return true }
-        let browserNeedles = ["safari", "chrome", "firefox", "brave", "arc", "edge", "thebrowser", "opera", "orion"]
-        return browserNeedles.contains(where: { id.contains($0) })
+        BrowserCatalog.isBrowser(bundleIdentifier)
     }
 
     /// Converts persisted context keys into display-safe labels for prompts and insights.
@@ -295,6 +283,7 @@ final class AppUsageEntry {
             "com.google.chrome": "Chrome",
             "com.brave.browser": "Brave",
             "company.thebrowser.browser": "Arc",
+            "dk.kildahl.cra": "Cra",
             "org.mozilla.firefox": "Firefox",
             "com.microsoft.edgemac": "Edge"
         ]

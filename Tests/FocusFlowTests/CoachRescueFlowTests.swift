@@ -3,7 +3,7 @@ import SwiftData
 @testable import FocusFlow
 
 /// End-to-end rescue loop on a SwiftData store: drift → ladder panel → ignore raises the level →
-/// pause screen; starter → keep going; momentum ramp; the ⌃⌥Space shortcut; analytics.
+/// smaller ask; starter → keep going; momentum ramp; the ⌃⌥Space shortcut; analytics.
 @MainActor
 final class CoachRescueFlowTests: XCTestCase {
     private var container: ModelContainer!
@@ -116,7 +116,7 @@ final class CoachRescueFlowTests: XCTestCase {
         XCTAssertFalse(vm.checkMomentumRamp(), "Offered once")
     }
 
-    func testSpiralShowsThePauseScreenOncePerWindow() throws {
+    func testSpiralNeverUsesLegacyFullScreenEvenWhenEnabled() throws {
         let vm = try makeViewModel()
         let host = RecordingPauseHost()
         vm.pauseScreenHost = host
@@ -124,33 +124,16 @@ final class CoachRescueFlowTests: XCTestCase {
         let now = afternoon
         feed(vm, youtube, minutes: 41, endingAt: now)
 
-        XCTAssertTrue(vm.evaluateRescueLoop(now: now))
+        vm.settings?.coachPauseScreenEnabled = true
+        vm.evaluateRescueLoop(now: now)
         XCTAssertEqual(vm.currentDrift?.level, .spiral)
-        let screen = try XCTUnwrap(vm.pauseScreen)
-        XCTAssertEqual(host.shown.count, 1)
-        XCTAssertEqual(screen.primaryTitle, "Start 5 minutes")
-        XCTAssertEqual(screen.fact, "41 minutes on YouTube today")
-        if case .why = screen.headline { XCTFail("No why lines are configured") }
-        let attempt = try XCTUnwrap(vm.coachEngine.store.attempt(id: try XCTUnwrap(screen.attemptID)))
-        XCTAssertEqual(attempt.surfaceRawValue, "strongWindow")
-        XCTAssertTrue(attempt.contextKey?.hasSuffix("|lvl:3|surf:pauseScreen") == true)
-
-        XCTAssertTrue(vm.performPauseScreenExit(.escape))
         XCTAssertNil(vm.pauseScreen)
-        XCTAssertEqual(host.hideCount, 1)
-        XCTAssertEqual(attempt.outcome, .dismissed)
-
-        // Same window, 20 minutes on: the pause screen is not shown again.
-        let later = now.addingTimeInterval(20 * 60)
-        feed(vm, youtube, minutes: 20, endingAt: later)
-        vm.evaluateRescueLoop(now: later)
-        XCTAssertNil(vm.pauseScreen)
-        XCTAssertEqual(host.shown.count, 1)
+        XCTAssertTrue(host.shown.isEmpty)
+        XCTAssertFalse(vm.coachJournal.recent.contains { $0.text.contains("Pause screen") })
     }
 
     func testPauseScreenNeverShowsDuringCalendarBusyOrWhenDisabled() throws {
         let vm = try makeViewModel()
-        vm.coachArmOverride = CoachArm(surface: .strongWindow, style: .challenger)
         vm.calendarAvailabilityProvider = { _ in CalendarAvailability(isBusyNow: true, minutesUntilNextEvent: nil) }
         let now = afternoon
         feed(vm, youtube, minutes: 45, endingAt: now)
@@ -165,15 +148,14 @@ final class CoachRescueFlowTests: XCTestCase {
         XCTAssertEqual(vm.coachPanel?.message.primaryTitle, "5 minutes. Plan the next step.", "L3 via the panel instead")
     }
 
-    func testPauseScreenStartRunsAStarterBlockAndCreditsTheRescue() throws {
+    func testSpiralPanelStartRunsAStarterBlockAndCreditsTheRescue() throws {
         let vm = try makeViewModel()
-        vm.coachArmOverride = CoachArm(surface: .strongWindow, style: .challenger)
         let now = Date()
         feed(vm, youtube, minutes: 41, endingAt: now)
         XCTAssertTrue(vm.evaluateRescueLoop(now: now))
-        let attemptID = try XCTUnwrap(vm.pauseScreen?.attemptID)
+        let attemptID = try XCTUnwrap(vm.coachPanel?.attemptID)
 
-        XCTAssertTrue(vm.performPauseScreenExit(.startStarter))
+        XCTAssertTrue(vm.performCoachPanelPrimary())
         XCTAssertEqual(vm.state, .focusing)
         XCTAssertTrue(vm.isStarterBlock)
         XCTAssertEqual(vm.totalSeconds, 300)
@@ -182,13 +164,12 @@ final class CoachRescueFlowTests: XCTestCase {
         XCTAssertEqual(attempt.outcome, .improved)
     }
 
-    func testDoneForTodayFromThePauseScreenReleasesTheCoach() throws {
+    func testDoneForTodayFromTheSpiralPanelReleasesTheCoach() throws {
         let vm = try makeViewModel()
-        vm.coachArmOverride = CoachArm(surface: .strongWindow, style: .challenger)
         let now = afternoon
         feed(vm, youtube, minutes: 41, endingAt: now)
         XCTAssertTrue(vm.evaluateRescueLoop(now: now))
-        XCTAssertTrue(vm.performPauseScreenExit(.doneForToday, now: now))
+        vm.performCoachPanelSecondary(.doneForToday, now: now)
         XCTAssertTrue(vm.isInReleaseWindow)
         XCTAssertNotNil(vm.coachQuietUntil)
         XCTAssertFalse(vm.evaluateRescueLoop(now: now.addingTimeInterval(25 * 60)))
@@ -279,15 +260,14 @@ final class CoachRescueFlowTests: XCTestCase {
         XCTAssertEqual(registrar.unregisterCount, 1)
     }
 
-    func testTwoMinuteSettingReachesPanelFooterAndPauseScreen() throws {
+    func testTwoMinuteSettingReachesSpiralPanel() throws {
         let vm = try makeViewModel()
         vm.settings?.coachStarterBlockMinutes = 2
-        vm.coachArmOverride = CoachArm(surface: .strongWindow, style: .challenger)
         let now = afternoon
         feed(vm, youtube, minutes: 41, endingAt: now)
         XCTAssertTrue(vm.evaluateRescueLoop(now: now))
-        XCTAssertEqual(vm.pauseScreen?.primaryTitle, "Start 2 minutes")
-        vm.performPauseScreenExit(.realBreak, now: now)
+        XCTAssertEqual(vm.coachPanel?.ask?.minutes, 2)
+        vm.performCoachPanelSecondary(.snooze15, now: now)
 
         let other = try makeViewModel()
         other.settings?.coachStarterBlockMinutes = 2
