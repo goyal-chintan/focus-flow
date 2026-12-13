@@ -617,6 +617,10 @@ final class TimerViewModel {
         IdleDistractionLegacyCleanup.runOnce(in: modelContext)
         migrateCheckboxKeyResults()
         loadTodayStats()
+        // A goal plan written outside the app (GoalPlan.swift): launch with FOCUSFLOW_APPLY_GOAL_PLAN=<file.json>.
+        if let path = ProcessInfo.processInfo.environment[GoalPlan.environmentKey], !path.isEmpty {
+            applyGoalPlanFile(at: URL(fileURLWithPath: path))
+        }
         // Don't call BlockingService.cleanupIfNeeded() here — it prompts for
         // admin password if stale /etc/hosts entries exist, which is jarring on
         // app launch. Instead, cleanup happens in deactivateBlocking().
@@ -3993,6 +3997,141 @@ final class TimerViewModel {
             }
         }
         return task
+    }
+
+    // MARK: Goal plan (13 Dec 2026)
+
+    /// Reads a goal plan file, applies it, and writes `<file>.result.json` beside it.
+    @discardableResult
+    func applyGoalPlanFile(at url: URL, now: Date = Date()) -> GoalPlan.Report {
+        let report: GoalPlan.Report
+        do {
+            let plan = try JSONDecoder().decode(GoalPlan.self, from: Data(contentsOf: url))
+            report = applyGoalPlan(plan, now: now)
+        } catch {
+            report = GoalPlan.Report(ok: false, problems: ["could not read \(url.lastPathComponent): \(error.localizedDescription)"])
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(report) {
+            try? data.write(to: url.appendingPathExtension("result.json"))
+        }
+        log("goal plan \(url.lastPathComponent): ok=\(report.ok) created=\(report.created.count) updated=\(report.updated.count) status=\(report.statusChanged.count) problems=\(report.problems)")
+        return report
+    }
+
+    /// Applies a goal plan through the Goals screens' own code (`GoalDraft.apply`, `addDailyTask`).
+    /// Every name is checked first; if any is missing nothing is written. Applying it twice changes
+    /// nothing: goals match by project + title, numbers by title (so logged progress stays), tasks
+    /// by day + project + title.
+    @discardableResult
+    func applyGoalPlan(_ plan: GoalPlan, now: Date = Date()) -> GoalPlan.Report {
+        guard let modelContext else { return GoalPlan.Report(ok: false, problems: ["the store is not open"]) }
+        let projects = (try? modelContext.fetch(FetchDescriptor<Project>(predicate: #Predicate { !$0.archived }))) ?? []
+        let projectByName = Dictionary(projects.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let projectName = Dictionary(projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        var goals = (try? modelContext.fetch(FetchDescriptor<ProjectGoal>())) ?? []
+        func goalKey(_ goal: ProjectGoal) -> GoalPlan.GoalKey? {
+            goal.projectID.flatMap { projectName[$0] }.map { GoalPlan.GoalKey(project: $0, title: goal.title) }
+        }
+        func goal(_ project: String, _ title: String) -> ProjectGoal? {
+            let projectID = projectByName[project]?.id
+            return goals.first { $0.title == title && $0.projectID == projectID }
+        }
+
+        var report = GoalPlan.Report(ok: true)
+        report.problems = plan.problems(projects: Set(projectByName.keys), goals: Set(goals.compactMap(goalKey)))
+        guard report.problems.isEmpty else {
+            report.ok = false
+            return report
+        }
+        let calendar = Calendar.current
+
+        for change in plan.projects {
+            guard let project = projectByName[change.project] else { continue }
+            let minutes = change.dailyTargetMinutes > 0 ? change.dailyTargetMinutes : nil
+            if project.dailyTargetMinutes == minutes {
+                report.unchanged.append("\(change.project) target")
+            } else {
+                project.dailyTargetMinutes = minutes
+                report.projectsChanged.append("\(change.project): \(minutes.map { "\($0) min a day" } ?? "no target")")
+            }
+        }
+
+        for planned in plan.goals {
+            guard let project = projectByName[planned.project], let deadline = GoalPlan.day(planned.deadline) else { continue }
+            let existing = goal(planned.project, planned.title)
+            var draft = existing.map(GoalDraft.init(goal:)) ?? GoalDraft(projectID: project.id)
+            let oldResults = draft.keyResults
+            draft.title = planned.title
+            if let why = planned.why { draft.why = why }
+            draft.startDate = planned.start.flatMap { GoalPlan.day($0) } ?? existing?.startDate ?? calendar.startOfDay(for: now)
+            draft.deadline = deadline
+            if let main = planned.main { draft.isBossFight = main }
+            draft.keyResults = planned.keyResults.map { result in
+                GoalDraft.KeyResultDraft(existingID: oldResults.first { $0.title == result.title }?.existingID,
+                                         title: result.title, target: result.target, unit: result.unit ?? "")
+            }
+            if let existing, existing.status == .active, Self.sameGoal(existing, draft) {
+                report.unchanged.append(planned.title)
+                continue
+            }
+            let saved = draft.apply(in: modelContext, existing: existing)
+            saved.status = .active
+            if existing == nil {
+                goals.append(saved)
+                report.created.append(planned.title)
+            } else {
+                report.updated.append(planned.title)
+            }
+        }
+        if let main = plan.goals.last(where: { $0.main == true }) {
+            let mainKey = GoalPlan.GoalKey(project: main.project, title: main.title)
+            for other in goals where other.isBossFight && goalKey(other) != mainKey {
+                other.isBossFight = false
+                report.updated.append("\(other.title): no longer the main goal")
+            }
+        }
+
+        for change in plan.statusChanges {
+            guard let target = goal(change.project, change.title) else { continue }
+            if target.status == change.status {
+                report.unchanged.append("\(change.title) \(change.status.rawValue)")
+            } else {
+                target.status = change.status
+                if change.status != .active { target.isBossFight = false }
+                report.statusChanged.append("\(change.title): \(change.status.rawValue)")
+            }
+        }
+        saveContext()
+
+        for task in plan.tasks {
+            guard let project = projectByName[task.project] else { continue }
+            let day = task.day.flatMap { GoalPlan.day($0) } ?? calendar.startOfDay(for: now)
+            let resultID = task.goal.flatMap { goal(task.project, $0) }?.keyResults
+                .first { $0.title == task.keyResult }?.id
+            let already = DailyTaskPlanner.tasks(recentDailyTasks(days: 1, now: day), on: day).contains {
+                $0.projectID == project.id && $0.title == task.title
+            }
+            if already {
+                report.unchanged.append("task \(task.title)")
+            } else if addDailyTask(title: task.title, projectID: project.id, keyResultID: resultID,
+                                   pushToReminders: false, day: day, now: now) != nil {
+                report.tasksAdded.append(task.title)
+            }
+        }
+        return report
+    }
+
+    private static func sameGoal(_ goal: ProjectGoal, _ draft: GoalDraft) -> Bool {
+        let why = draft.why.trimmingCharacters(in: .whitespacesAndNewlines)
+        let results = goal.sortedKeyResults
+        return goal.title == draft.trimmedTitle && (goal.why ?? "") == why && goal.startDate == draft.startDate
+            && goal.deadline == draft.deadline && goal.isBossFight == draft.isBossFight
+            && results.count == draft.keyResults.count
+            && zip(results, draft.keyResults).allSatisfy { kr, d in
+                kr.id == d.existingID && kr.target == (d.target ?? 0) && (kr.unit ?? "") == d.unit
+            }
     }
 
     /// Adds today's lever as a task linked to its key result: the whole day's aim, already counting
