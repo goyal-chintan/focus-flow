@@ -225,6 +225,7 @@ final class DayLeakStoreTests: XCTestCase {
         try container.mainContext.save()
         let vm = TimerViewModel(defaults: cleanDefaults("gapq"))
         vm.configureForEvidence(modelContext: container.mainContext, settings: settings)
+        vm.systemIdleSecondsProvider = { 0 } // nil reads the real machine's idle time
         defer { AppUsageTracker.shared.stop() }
 
         guard case .gapReason(let start, let end, _)? = vm.gapReasonQuestion(now: now) else { return XCTFail("Expected a gap question") }

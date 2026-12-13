@@ -35,6 +35,12 @@ struct BrowserDomainResolver {
             usesSafariTabsAPI: false
         ),
         BrowserAutomationTarget(
+            bundleIdentifier: "dk.kildahl.cra",
+            displayName: "Cra",
+            scriptingName: "Cra",
+            usesSafariTabsAPI: false
+        ),
+        BrowserAutomationTarget(
             bundleIdentifier: "com.microsoft.edgemac",
             displayName: "Edge",
             scriptingName: "Microsoft Edge",
@@ -81,9 +87,12 @@ struct BrowserDomainResolver {
         return fallbackResolution(windowTitle: windowTitle, appName: appName)
     }
 
+    /// Any browser: a listed one by its own dialect, any other by trying the Chromium/Arc
+    /// dialect ("active tab") and then Safari's ("current tab") on its bundle id.
     static func supports(bundleIdentifier: String?) -> Bool {
         guard let normalizedBundleIdentifier = bundleIdentifier?.lowercased() else { return false }
         return supportedAutomationTargets.contains { $0.bundleIdentifier == normalizedBundleIdentifier }
+            || (BrowserCatalog.isBrowser(normalizedBundleIdentifier) && BrowserCatalog.isScriptable(normalizedBundleIdentifier))
     }
 
     private func normalizeResolution(from rawValue: String?) -> BrowserDomainResolution? {
@@ -127,6 +136,11 @@ struct BrowserDomainResolver {
             ("twitch", "twitch.tv")
         ]
 
+        // X titles its tabs "Home / X" and "(3) Notifications / X": no "x.com" in the title.
+        let title = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if title.hasSuffix(" / x") || title == "x" {
+            return normalizeResolution(from: "x.com")
+        }
         guard let domain = knownDomains.first(where: { loweredText.contains($0.needle) })?.domain else {
             return nil
         }
@@ -136,7 +150,8 @@ struct BrowserDomainResolver {
     private func appleScriptSources(for bundleIdentifier: String) -> [String] {
         let normalizedBundleIdentifier = bundleIdentifier.lowercased()
         guard let target = Self.supportedAutomationTargets.first(where: { $0.bundleIdentifier == normalizedBundleIdentifier }) else {
-            return []
+            guard Self.supports(bundleIdentifier: normalizedBundleIdentifier) else { return [] }
+            return Self.genericScripts(bundleIdentifier: normalizedBundleIdentifier)
         }
 
         if target.usesSafariTabsAPI {
@@ -195,6 +210,39 @@ struct BrowserDomainResolver {
             """
         ]
     }
+
+    /// For a browser no list knows: Chromium/Arc dialect first (most browsers), then Safari's.
+    static func genericScripts(bundleIdentifier: String) -> [String] {
+        ["active tab of front window", "current tab of front window"].map { tab in
+            """
+            tell application id "\(bundleIdentifier)"
+                if (count of windows) is 0 then return ""
+                return URL of \(tab)
+            end tell
+            """
+        }
+    }
+
+    #if DEBUG
+    /// Archived experiment fixture; production browser integration is read-only.
+    /// Returns the scripts to try in order (Safari dialect first for Safari, else Arc/Chromium).
+    static func redirectScripts(bundleIdentifier: String, url: String) -> [String] {
+        let id = bundleIdentifier.lowercased()
+        let safe = url.replacingOccurrences(of: "\\", with: "").replacingOccurrences(of: "\"", with: "")
+        let safariFirst = supportedAutomationTargets.first { $0.bundleIdentifier == id }?.usesSafariTabsAPI ?? false
+        let tabs = safariFirst ? ["current tab of front window", "active tab of front window"] : ["active tab of front window", "current tab of front window"]
+        return tabs.map { tab in
+            """
+            tell application id "\(id)"
+                if (count of windows) is 0 then return "none"
+                set URL of \(tab) to "\(safe)"
+                return "ok"
+            end tell
+            """
+        }
+    }
+
+    #endif
 
     private func chromiumApplicationName(for bundleIdentifier: String) -> String? {
         Self.chromiumApplicationName(for: bundleIdentifier)

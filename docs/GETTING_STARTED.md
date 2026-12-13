@@ -51,7 +51,7 @@ You can press **Skip** at any time. Nothing is saved until the last screen.
 
 ---|---|---|
 | **What do you want more time for?** | Name the thing, for example "Interview prep", or tap a suggestion. Optionally add one line on why it matters. | It becomes your #1. The coach quotes your why back to you on hard days. |
-| **When can you work on it?** | Pick the times you are usually free, for example "Late night 22:00–00:00", and how much time a day. | The coach speaks up only in these times, at most 3 times a day. |
+| **When can you work on it?** | Pick the times you are usually free, for example "Late night 22:00–00:00", and how much time a day. | These times guide routine start prompts. Drift reminders and check-ins are separate. |
 | **What's the first step?** | Type one small, concrete step, for example "Solve 2 easy problems". You can also track a number toward a date, for example "60 problems in 1 month". Both are optional. | When the coach asks you to start, it names this step. |
 | **Here's your plan** | Check the plan and choose how the coach talks to you: Gentle, Data or Challenger. | You see what the coach will say, in your words. |
 
@@ -157,7 +157,11 @@ You can start a block from three places:
 
 ### When the coach speaks
 
-The coach is a small card that asks you to start. It speaks only when you are at your Mac and not already in a block.
+The coach can offer a small card when you're at your Mac and not already in a block. After 8 distracting minutes in 15, a reminder can repeat every 10 minutes, even outside your usual windows or after the routine prompt limit. It never takes over the screen or redirects a tab.
+
+**Settings → Coach → Help me start** turns these idle reminders on or off. Quiet hours take priority over learned habits. **Not now** pauses reminders for the chosen time. **Done for today** and **Really done** put the coach off duty until the next 05:00 local time, even across midnight or a restart. Quiet hours still apply afterward. Starting another block resumes coaching. If you choose a **Back at…** time instead, the coach waits until then.
+
+An optional **Evening plan** in the popover tracks only blocks you explicitly commit to. Leaving it unanswered does nothing. This is separate from blocking profiles you choose for focus blocks.
 
 - Click **5**, **15** or **25 min** to start. The card says which task the block is for.
 - Click **Not now, because…** and pick a reason. The coach uses your answer:
@@ -225,7 +229,7 @@ Some features ask for macOS permissions, for example Calendar or browser Automat
 ## 8. Common questions
 
 **The coach never speaks.**
-It stays quiet while you are in a block, when you are away from your Mac, during a meeting on your calendar, while a call app (Zoom, Teams, Webex) is in front, during quiet hours, and after the day's limit. Calendar blocks named "Deep work", "Focus time" or "Heads down" do not silence it: the coach treats them as the right time to ask. Check Settings → Coach → Starting and Limits.
+Check **Settings → Coach → Starting and Limits**, including **Help me start**, **On-screen prompts** and quiet hours. Idle reminders wait while you're away, already in a block, sharing privately, snoozed or off duty. Calendar availability and the routine prompt limit affect routine suggestions, not drift reminders.
 
 **Where does the quote at the top come from?**
 It is your line for the day. It shows on the menu bar panel, on the notch and at the top of Today. It stays the same all day; click it for another. One day it is a question from Dan Koe's "How to fix your entire life in 1 day" (for example "What am I avoiding right now by doing what I'm doing?"). The next day it is a challenging line: Dan Koe, Seneca, "1% better daily", and others like them. To write your own, click **Write your own** on Today. You can add up to five lines, for example "If I don't change today, I'll be in the same place a year from now." Your anti-vision and vision on the Goals tab show there too. Your own lines take every other day.

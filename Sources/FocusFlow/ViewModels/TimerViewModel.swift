@@ -90,6 +90,11 @@ extension TimerViewModel {
         currentDay = Calendar.current.startOfDay(for: day)
     }
 
+    /// Test hook: runs one 15-second idle coach tick at `now` (P1 one-winner tests).
+    func testingCoachIdleTick(now: Date) {
+        coachIdleTick(now: now)
+    }
+
     /// Test hook: lets the next idle evaluation run without the 120 s re-prompt cooldown.
     func testingResetIdleCooldown() {
         lastIdleInterventionAt = nil
@@ -422,6 +427,10 @@ final class TimerViewModel {
     private var lastPrefilledIntent: String?
     /// "Not now", "Planned, leave me" and "Done for today" keep idle prompts away until then.
     private(set) var coachQuietUntil: Date?
+    private static let offDutyKey = "focusflow.coach.offDutyUntil"
+    private var offDutyUntil: Date? {
+        didSet { defaults.set(offDutyUntil, forKey: Self.offDutyKey) }
+    }
     /// The bandit prompt waiting for a session start (rewarded by id within 10 minutes).
     private(set) var pendingCoachAttemptID: UUID?
     private var coachPanelAutoHideTask: Task<Void, Never>?
@@ -473,7 +482,6 @@ final class TimerViewModel {
     private(set) var rescueStartedSessionID: UUID?
     private var momentumOfferedSessionID: UUID?
     private var coachIdleTickCount = 0
-    private var pauseScreenShutoffLogged = false
     /// A memo for `goalProgressSeconds`, which views call while drawing. Not observed: writing an
     /// observed property from a view's body re-invalidates it inside layout, and AppKit kills the app
     /// ("needs another Update Constraints pass"; crash 2026-10-28, macOS 26.2).
@@ -589,6 +597,9 @@ final class TimerViewModel {
         self.screenShareGuard = screenShareGuard
         self.defaults = defaults
         self.banditStore = CoachBanditStore(defaults: defaults)
+        let until = defaults.object(forKey: Self.offDutyKey) as? Date
+        self.offDutyUntil = until
+        self.coachQuietUntil = until
     }
 
     func configure(modelContext: ModelContext) {
@@ -1098,6 +1109,7 @@ final class TimerViewModel {
         // Starting a new focus block is an explicit recommit signal.
         // Clear any prior release window so guardian protections resume immediately.
         suppressionWindow = nil
+        offDutyUntil = nil
         coachQuietUntil = nil
         coachEngine.promptBudget = settings?.coachPromptBudgetPerSession ?? 4
         coachEngine.currentTaskResistance = coachResistance
@@ -1978,7 +1990,14 @@ final class TimerViewModel {
 
     /// Whether an active suppression window is currently in effect.
     var isInReleaseWindow: Bool {
-        suppressionWindow?.isActive ?? false
+        isReleased(at: Date())
+    }
+
+    private func isReleased(at now: Date) -> Bool {
+        if let offDutyUntil, now < offDutyUntil { return true }
+        guard let suppressionWindow else { return false }
+        if suppressionWindow.reason == .offDuty, offDutyUntil != nil { return false }
+        return now < suppressionWindow.expiresAt
     }
 
     /// Clears completedBlockContext after the day-close summary is archived/dismissed.
@@ -2182,18 +2201,21 @@ final class TimerViewModel {
             saveCrashRecoveryCheckpoint()
         }
 
+        // Coach v7 §3.1: two minutes before the planned end, the landing cue asks for the next step.
+        // P1: one winner per second. The landing cue belongs to the user's block, so on its
+        // second the in-session coach tick waits for the next 30 s tick instead of stacking.
+        let landingSecond = state == .focusing && Int(remainingSeconds) == CoachLanding.cueSeconds
+        if landingSecond {
+            presentLandingCue()
+        }
+
         // Focus Coach: tick every 30 seconds during active focus
-        if state == .focusing, settings?.coachRealtimeEnabled == true {
+        if state == .focusing, !landingSecond, settings?.coachRealtimeEnabled == true {
             if coachTickCounter % 30 == 0 {
                 if let decision = coachEngine.tick() {
                     routeCoachDecision(decision)
                 }
             }
-        }
-
-        // Coach v7 §3.1: two minutes before the planned end, the landing cue asks for the next step.
-        if state == .focusing, Int(remainingSeconds) == CoachLanding.cueSeconds {
-            presentLandingCue()
         }
         // Coach v7 §3.2: one minute before a break ends, the next step. (Replaces the alerts at 2
         // and 5 minutes *into* a break, which fired while the break was still on plan.)
@@ -2388,7 +2410,11 @@ final class TimerViewModel {
     /// window and the popover can both offer these actions, so a second tap (or a double click)
     /// arrives after the first already started the next block. Running it then would stop the new
     /// block's timer and leave the state stuck in `.focusing` or `.onBreak`.
-    func continueAfterCompletion(action: PostCompletionAction) {
+    func continueAfterCompletion(action: PostCompletionAction, now: Date = Date()) {
+        resolveCompletion(action: action, now: now, automaticBreakClose: false)
+    }
+
+    private func resolveCompletion(action: PostCompletionAction, now: Date, automaticBreakClose: Bool) {
         guard hasPendingCompletion else {
             log("continueAfterCompletion(\(action)): no pending completion (state=\(state)), ignoring")
             return
@@ -2396,7 +2422,8 @@ final class TimerViewModel {
         showSessionComplete = false
         isManualStop = false
         overtimeLapEndsAt = nil
-        if coachPanel?.kind == .returnFromBreak || coachPanel?.kind == .landing { hideCoachPanel() }
+        let fromReturnPanel = coachPanel?.kind == .returnFromBreak
+        if fromReturnPanel || coachPanel?.kind == .landing { hideCoachPanel() }
 
         if case .continueOvertime = action {
             // Keep overtime state and timer running.
@@ -2449,7 +2476,12 @@ final class TimerViewModel {
             state = .idle
             loadTodayStats()
             currentSession = nil
-            offerBackAt(now: Date())
+            // A break timing out is not a user saying Done.
+            guard !automaticBreakClose else { return }
+            let mayOfferReturn = !fromReturnPanel && !coachQuietNow(now)
+            clearCoachPrompts()
+            enterDoneForToday(now: now)
+            if mayOfferReturn { offerBackAt(now: now) }
         }
     }
 
@@ -2541,7 +2573,11 @@ final class TimerViewModel {
                 coachEngine.recordInterventionOutcome(.snoozed, attemptID: panelAttemptID)
             }
             coachEngine.snooze(minutes: minutes, skipReason: skipReason)
-            snoozeIdleCoach(minutes: minutes)
+            if skipReason == .doneForToday {
+                enterDoneForToday()
+            } else {
+                snoozeIdleCoach(minutes: minutes)
+            }
             clearCoachPrompts()
             closePopover()
         case .startFocusNow:
@@ -2605,7 +2641,7 @@ final class TimerViewModel {
             let ladder = startLadderRecommendation()
             var plan = pendingCoachNotificationPlan
             plan?.minutes = ladder.minutes
-            presentCoachPanel(
+            presentUserRequestedCoachPanel(
                 CoachPanelPresentation(
                     kind: .startNudge,
                     message: message,
@@ -2641,12 +2677,14 @@ final class TimerViewModel {
 
     /// Closes the coach panel without an action (its X, or the v1 window API). Records
     /// `.dismissed` only when no action was taken, so an action's own outcome is kept (B12).
-    func dismissCoachInterventionWindow() {
+    func dismissCoachInterventionWindow(now: Date = Date()) {
         // ✕ on the plan card or a planned cue means "later", not "ignored" (v3 §3.2).
         if isStickyCoachPanelShowing, !interventionActionTaken {
-            performCoachPanelEscape()
+            performCoachPanelEscape(now: now)
             return
         }
+        // ✕ defers this episode; it is not an admission of distraction.
+        if !interventionActionTaken { noteCoachDismissal(coachPanel, now: now) }
         if (showCoachInterventionWindow || coachPanel != nil) && !interventionActionTaken
             && Self.panelKindLogsOutcome(coachPanel?.kind) {
             coachEngine.recordInterventionOutcome(.dismissed, attemptID: coachPanel?.attemptID)
@@ -2669,14 +2707,23 @@ final class TimerViewModel {
     private func snoozeIdleCoach(minutes: Int, now: Date = Date()) {
         let until = now.addingTimeInterval(TimeInterval(max(1, minutes) * 60))
         coachQuietUntil = max(coachQuietUntil ?? until, until)
+        coachPush = nil
+        contractCard = nil
     }
 
-    /// "Done for today": release window plus quiet until tomorrow.
+    /// Use the same local 05:00 evening boundary before and after midnight. Configured
+    /// quiet hours still apply independently after that boundary.
     private func enterDoneForToday(now: Date = Date()) {
-        enterRelease(reason: .offDuty)
-        skipRemainingPlans(now: now)
-        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now))
-        coachQuietUntil = tomorrow ?? now.addingTimeInterval(12 * 3600)
+        let boundary = DateComponents(hour: CoachContract.dayStartHour, minute: 0, second: 0)
+        let until = Calendar.current.nextDate(after: now, matching: boundary, matchingPolicy: .nextTime)
+            ?? now.addingTimeInterval(24 * 3600)
+        suppressionWindow = InterventionSuppressionWindow(reason: .offDuty, suppressedAt: now)
+        offDutyUntil = until
+        coachQuietUntil = max(coachQuietUntil ?? until, until)
+        skipRemainingPlans(now: now, until: until)
+        coachPush = nil
+        contractCard = nil
+        coachJournal.record(.declined, "Done for today. Off duty until \(Self.clockLabel(until)).", code: .released, at: now)
     }
 
     /// Clears every prompt surface: popover cards, the panel and the menu bar pulse.
@@ -2689,10 +2736,31 @@ final class TimerViewModel {
 
     // MARK: - Coach panel
 
-    /// Shows the on-screen panel. One panel at a time: a new one replaces the old.
-    func presentCoachPanel(_ presentation: CoachPanelPresentation, decision: FocusCoachDecision? = nil) {
-        // While the screen is shared nothing pops up; the prompt is simply not shown (SharePrivacy).
-        guard !isPrivate else { return }
+    /// Shows the on-screen panel. One panel at a time, decided at the moment of presentation
+    /// (P1, `CoachPresentationGate`): a new panel replaces the visible one only when it ranks
+    /// higher, and every availability gate is re-read here, after the producer decided.
+    /// `userRequested`: the panel answers something the user just did (only privacy applies).
+    /// Returns false when the gate withdrew it.
+    @discardableResult
+    func presentCoachPanel(
+        _ presentation: CoachPanelPresentation,
+        decision: FocusCoachDecision? = nil,
+        userRequested: Bool = false,
+        now: Date? = nil
+    ) -> Bool {
+        let at = now ?? presentation.createdAt
+        let candidate = CoachPresentationGate.candidate(for: presentation, userRequested: userRequested)
+        let verdict = CoachPresentationGate.decide(candidate, coachPresentationSnapshot(now: at))
+        lastCoachPresentationVerdict = verdict
+        guard verdict.allowsDisplay else {
+            withdrawCoachPresentation(presentation, reason: verdict.reason, now: at)
+            return false
+        }
+        if verdict == .replace, let visible = coachPanel, visible.id != presentation.id {
+            // The replaced panel was seen but not answered: neither a decline nor an ignore.
+            coachJournal.record(.quiet, "The \(visible.kind.rawValue) panel gave way to \(presentation.kind.rawValue).",
+                                code: .presentationGate, at: at)
+        }
         coachPanel = presentation
         coachPanelError = nil
         activeCoachInterventionDecision = decision ?? FocusCoachDecision(
@@ -2705,6 +2773,112 @@ final class TimerViewModel {
         interventionActionTaken = false
         coachPanelHost?.showPanel(presentation)
         scheduleCoachPanelAutoHide(for: presentation.id, after: presentation.autoHideSeconds)
+        return true
+    }
+
+    // MARK: Presentation gate (P1)
+
+    /// A panel that answers something the user just did (a click, a chosen size, Done's
+    /// "Back at…?", a debug hook). Only privacy and occupancy-by-nothing apply.
+    @discardableResult
+    func presentUserRequestedCoachPanel(_ presentation: CoachPanelPresentation, decision: FocusCoachDecision? = nil) -> Bool {
+        presentCoachPanel(presentation, decision: decision, userRequested: true)
+    }
+
+    /// The last verdict `presentCoachPanel` reached (tests, debugging).
+    @ObservationIgnored private(set) var lastCoachPresentationVerdict: CoachPresentationGate.Verdict?
+    /// When the user last closed, declined or let time out an unsolicited panel.
+    @ObservationIgnored private(set) var coachLastDismissalAt: Date?
+
+    /// One immutable picture of availability, read at the moment of presentation.
+    func coachPresentationSnapshot(now: Date) -> CoachPresentationGate.Snapshot {
+        let latest = coachGuardLog.samples.last
+        let fresh = latest.map { now.timeIntervalSince($0.at) <= CoachPresentationGate.contextFreshness && $0.at <= now } ?? false
+        // A share can start between the producer's decision and display, before the privacy
+        // timer notices: read the signal live (no side effects here; `refreshPrivacy` owns those).
+        let liveShare = shareSignalsProvider?() ?? liveShareSignals()
+        return CoachPresentationGate.Snapshot(
+            now: now,
+            isPrivate: isPrivate || isPrivateManual || liveShare.screenShared,
+            onScreenPromptsEnabled: settings?.coachOnScreenPromptsEnabled == true,
+            offDuty: isReleased(at: now),
+            snoozed: coachQuietUntil.map { now < $0 } ?? false,
+            quietHours: coachQuietHoursNow(now),
+            sessionActive: state != .idle || isOvertime,
+            userAway: !CoachPresence.isPresent(systemIdleSeconds: systemIdleSeconds()),
+            inCall: callDetectorProvider?() ?? (fresh && latest?.kind == .call),
+            visibleLane: coachPanel.map(CoachPresentationGate.lane(for:)),
+            otherSurfaceShowing: pauseScreen != nil || showSessionComplete,
+            lastDismissalAt: coachLastDismissalAt,
+            currentContextKey: latest?.key,
+            currentContextAt: latest?.at
+        )
+    }
+
+    /// The verdict a producer would get for a panel of this kind now, before it logs an attempt.
+    /// Producers call this first so a held panel is not logged as delivered.
+    func coachPresentationVerdict(
+        kind: CoachPanelPresentation.Kind,
+        questionID: String? = nil,
+        level: DriftLevel? = nil,
+        now: Date
+    ) -> CoachPresentationGate.Verdict {
+        let candidate = CoachPresentationGate.candidate(kind: kind, questionID: questionID, level: level)
+        return CoachPresentationGate.decide(candidate, coachPresentationSnapshot(now: now))
+    }
+
+    /// The producer-side check: false (with one deduplicated journal line) when the gate holds
+    /// this panel. `allows` defaults to "may go on screen"; notifications pass their own rule.
+    private func coachMayPresent(
+        _ kind: CoachPanelPresentation.Kind,
+        questionID: String? = nil,
+        level: DriftLevel? = nil,
+        now: Date,
+        allows: (CoachPresentationGate.Verdict) -> Bool = { $0.allowsDisplay }
+    ) -> Bool {
+        let verdict = coachPresentationVerdict(kind: kind, questionID: questionID, level: level, now: now)
+        guard allows(verdict) else {
+            noteCoachPresentationHeld(kind, verdict, now: now)
+            return false
+        }
+        return true
+    }
+
+    /// A coach notification follows the same boundaries as a panel, and never doubles a panel
+    /// already on screen. Being away or on a call does not stop a notification (it waits in
+    /// Notification Center), and the on-screen switch does not govern it.
+    nonisolated static func coachNotificationAllowed(_ verdict: CoachPresentationGate.Verdict) -> Bool {
+        switch verdict.reason {
+        case nil, .away?, .onCall?, .promptsOff?, .staleContext?: true
+        default: false
+        }
+    }
+
+    /// Writes one deduplicated "held" line (no attempt is logged for it).
+    private func noteCoachPresentationHeld(_ kind: CoachPanelPresentation.Kind, _ verdict: CoachPresentationGate.Verdict, now: Date) {
+        guard let reason = verdict.reason else { return }
+        coachJournal.record(.quiet, "Held the \(kind.rawValue) panel: \(reason.journalLabel).", code: .presentationGate, at: now)
+    }
+
+    /// The gate refused a panel its producer had already logged: mark the attempt unseen (it never
+    /// counts toward caps or learning as a delivery) and say why once.
+    private func withdrawCoachPresentation(_ presentation: CoachPanelPresentation, reason: CoachPresentationGate.Reason?, now: Date) {
+        let label = reason?.journalLabel ?? "not allowed now"
+        if let attemptID = presentation.attemptID {
+            coachEngine.recordInterventionOutcome(.unseen, attemptID: attemptID)
+            if pendingCoachAttemptID == attemptID { pendingCoachAttemptID = nil }
+        }
+        coachJournal.record(.quiet, "Withdrew the \(presentation.kind.rawValue) panel before display: \(label).",
+                            code: .presentationGate, attemptID: presentation.attemptID, at: now)
+    }
+
+    /// A close, decline or timeout of a coach suggestion or question starts a passive period: the
+    /// next unsolicited panel waits `CoachPresentationGate.dismissalQuiet`. The user's own timer
+    /// surfaces and scheduled reminders are not affected; planning invites keep their own re-ask
+    /// spacing (the daily plan card asks again after 2 h, "Not today" ends it).
+    private func noteCoachDismissal(_ panel: CoachPanelPresentation?, now: Date) {
+        guard let panel, CoachPresentationGate.lane(for: panel).pausesAfterDismissal else { return }
+        coachLastDismissalAt = now
     }
 
     func hideCoachPanel() {
@@ -2781,11 +2955,12 @@ final class TimerViewModel {
     }
 
     /// Esc on a clicked panel: "Not now" (or the panel's own decline).
-    func performCoachPanelEscape() {
+    func performCoachPanelEscape(now: Date = Date()) {
         guard let panel = coachPanel else { return }
         if let action = panel.escapeAction {
-            performCoachPanelSecondary(action)
+            performCoachPanelSecondary(action, now: now)
         } else {
+            noteCoachDismissal(panel, now: now)
             hideCoachPanel()
         }
     }
@@ -2793,6 +2968,7 @@ final class TimerViewModel {
     /// The panel's "Not now ▾" menu items.
     func performCoachPanelSecondary(_ action: CoachPanelSecondaryAction, now: Date = Date()) {
         guard let panel = coachPanel else { return }
+        noteCoachDismissal(panel, now: now)
         switch action {
         case .snooze15, .snooze60:
             let minutes = action == .snooze15 ? 15 : 60
@@ -2808,9 +2984,7 @@ final class TimerViewModel {
         case .doneForToday where panel.kind == .returnFromBreak:
             coachJournal.record(.declined, "Back from break: done for today.", code: .returnLadder, at: now)
             interventionActionTaken = true
-            hideCoachPanel()
-            suppressBackAtOffer = true
-            continueAfterCompletion(action: .endSession)
+            continueAfterCompletion(action: .endSession, now: now)
         case .doneForToday:
             coachEngine.recordInterventionOutcome(.snoozed, attemptID: panel.attemptID)
             coachEngine.snooze(minutes: 90, skipReason: .doneForToday)
@@ -2910,6 +3084,8 @@ final class TimerViewModel {
         }
         // No input for the panel's whole life: the user was away, not ignoring it (v3 R3).
         let unseen = Self.panelWasUnseen(shownFor: now.timeIntervalSince(panel.createdAt), systemIdleSeconds: systemIdleSeconds())
+        // An ignored panel reduces interruption; an unseen one (nobody at the desk) does not count.
+        if !unseen { noteCoachDismissal(panel, now: now) }
         coachEngine.recordInterventionOutcome(unseen ? .unseen : .ignored, attemptID: panel.attemptID)
         coachJournal.record(
             unseen ? .unseen : .declined,
@@ -3298,7 +3474,7 @@ final class TimerViewModel {
             quietEndMinute: settings?.coachQuietEndMinute ?? 420,
             calendarBusy: calendarBusy,
             screenShareActive: settings.map(shouldSuppressGuardianPopups(using:)) ?? false,
-            releaseActive: isInReleaseWindow,
+            releaseActive: isReleased(at: now),
             snoozedUntil: isIdlePrompt ? coachQuietUntil : coachEngine.promptState.snoozedUntil,
             sessionActive: state != .idle || isOvertime,
             isIdlePrompt: isIdlePrompt
@@ -4486,6 +4662,7 @@ final class TimerViewModel {
         switch CoachDeclineResponse.action(for: reason, now: now) {
         case .quietUntil(let until):
             coachQuietUntil = max(coachQuietUntil ?? until, until)
+            coachPush = nil
             currentIdleStarterDecision = nil
             if panel.kind == .dailyPlan {
                 let store = CoachDailyPlanInviteStore(defaults: defaults)
@@ -4511,7 +4688,7 @@ final class TimerViewModel {
             if let id = panel.attemptID, let attempt = coachEngine.store.attempt(id: id) {
                 noteSizeAsked(attempt, minutes: minutes, now: now)
             }
-            presentCoachPanel(CoachPanelPresentation(kind: .startNudge, message: message, plan: target, attemptID: panel.attemptID, createdAt: now))
+            presentUserRequestedCoachPanel(CoachPanelPresentation(kind: .startNudge, message: message, plan: target, attemptID: panel.attemptID, createdAt: now))
             coachJournal.record(.shown, "Counter-offer: \(message.primaryTitle).", code: .counterOffer, attemptID: panel.attemptID, hook: message.hook, at: now)
         }
     }
@@ -4528,7 +4705,7 @@ final class TimerViewModel {
     ) {
         guard state == .idle, !isOvertime, let settings else { return }
         resolveExpiredCoachRewards(now: now)
-        if isInReleaseWindow {
+        if isReleased(at: now) {
             suppressIdlePrompt(.releaseWindowActive, now: now)
             return
         }
@@ -4695,6 +4872,16 @@ final class TimerViewModel {
         learning: (features: [Double], propensity: Double?)? = nil,
         code: CoachJournal.Code = .prompted
     ) {
+        // P1: the bandit chose a surface; the presentation gate still decides whether anything
+        // interrupts now. Held here, before the delivery is logged.
+        switch arm.surface {
+        case .panel, .strongWindow:
+            guard coachMayPresent(.startNudge, now: snapshot.now) else { return }
+        case .notification:
+            guard coachMayPresent(.startNudge, now: snapshot.now, allows: Self.coachNotificationAllowed) else { return }
+        case .badge, .silent:
+            break
+        }
         let situation = Self.startSituation(facts: snapshot.facts, now: snapshot.now)
         let motivation = pickMotivation(situation: situation, now: snapshot.now)
         let message = composeCoachMessage(trigger: .startNudge, style: style, snapshot: snapshot, motivation: motivation)
@@ -4851,8 +5038,12 @@ final class TimerViewModel {
         syncGlobalHotkey()
         let arrived = arrivalDetector.observe(systemIdleSeconds: systemIdleSeconds())
         // v3: the user's own planned start comes first; it owns the screen until answered.
+        refreshCoachPush(now: now)
+        evaluateContract(now: now)
         if evaluatePlannedCue(now: now) { return }
-        evaluateRescueLoop(now: now)
+        if evaluateCoachGuard(now: now) { return }
+        // P1: one winner per tick. A rescue that spoke ends the tick like every other producer.
+        if evaluateRescueLoop(now: now) { return }
         if arrived, handleArrival(now: now) { return }
         // The rest runs once a minute.
         guard coachIdleTickCount % 4 == 0 else { return }
@@ -4885,7 +5076,7 @@ final class TimerViewModel {
             sessionActive: sessionActive,
             now: now
         )
-        guard let settings, settings.coachIdleStarterEnabled, settings.coachOnScreenPromptsEnabled,
+        guard let settings, idleCoachingEnabled, settings.coachOnScreenPromptsEnabled,
               coachPanel == nil, !sessionActive,
               let runStart = pseudoContextRunStart,
               now.timeIntervalSince(runStart) >= TimeInterval(CoachPseudoProductivityGuard.minimumContextMinutes * 60),
@@ -4910,6 +5101,7 @@ final class TimerViewModel {
         let calendarBusy = currentCalendarAvailability(now: now).isBusyNow
         let input = coachGuardrailInput(now: now, calendarBusy: calendarBusy, isIdlePrompt: true)
         guard coachGuardrails.verdict(for: .panel, input: input) == .allowed else { return false }
+        guard coachMayPresent(.pseudoProductivity, now: now) else { return false }
 
         var facts = snapshot.facts
         facts.contextMinutes = pseudoContextRunStart.map { Int(now.timeIntervalSince($0) / 60) }
@@ -4938,7 +5130,7 @@ final class TimerViewModel {
         if message.showsMotivation { noteMotivationShown(motivation, attemptID: attempt.id, at: now) }
         pseudoLastAskedAt = now
         coachJournal.record(.shown, "Pseudo-work check: \(message.hook)", code: .pseudoCheck, attemptID: attempt.id, hook: message.hook, at: now)
-        presentCoachPanel(CoachPanelPresentation(
+        return presentCoachPanel(CoachPanelPresentation(
             kind: .pseudoProductivity,
             message: message,
             plan: snapshot.target,
@@ -4946,7 +5138,6 @@ final class TimerViewModel {
             contextName: contextName,
             createdAt: now
         ))
-        return true
     }
 
     /// The name the pseudo-productivity question holds up: the next task, today's lever, or the #1 project.
@@ -4988,7 +5179,7 @@ final class TimerViewModel {
             )
             let message = composeCoachMessage(trigger: .plannedStart(context), style: style, snapshot: snapshot, motivation: motivation)
             log("debug: plan cue '\(message.hook)' / '\(message.detail?.text ?? "")' / '\(message.motivation?.text ?? "")'")
-            presentCoachPanel(CoachPanelPresentation(kind: .plannedStart, message: message, plan: snapshot.target, footerHint: hotkeyFooterHint))
+            presentUserRequestedCoachPanel(CoachPanelPresentation(kind: .plannedStart, message: message, plan: snapshot.target, footerHint: hotkeyFooterHint))
         } else {
             let slots = dailyPlanSuggestions(now: now)
             let ladder = startLadderRecommendation(now: now)
@@ -4998,7 +5189,7 @@ final class TimerViewModel {
                 style: style, snapshot: sized, motivation: motivation
             )
             log("debug: start card '\(message.hook)' size=\(ladder.minutes) slots=\(slots.map { $0.label() }) motivation='\(message.motivation?.text ?? "")'")
-            presentCoachPanel(CoachPanelPresentation(
+            presentUserRequestedCoachPanel(CoachPanelPresentation(
                 kind: .dailyPlan, message: message, plan: sized.target, planSlots: slots,
                 sizeOptions: CoachBlockSizeLadder.sizes, recommendedMinutes: sized.target.minutes, sizeCaption: ladder.caption
             ))
@@ -5014,7 +5205,7 @@ final class TimerViewModel {
         let snapshot = coachSnapshot(idleSeconds: 30 * 60, frontmostCategory: AppUsageTracker.shared.currentFrontmostCategory)
         let message = composeCoachMessage(trigger: .startNudge, style: settings?.coachStyle ?? .challenger, snapshot: snapshot)
         log("debug: coach panel '\(message.hook)' / '\(message.detail?.text ?? "")' / '\(message.primaryTitle)'")
-        presentCoachPanel(CoachPanelPresentation(kind: .startNudge, message: message, plan: snapshot.target))
+        presentUserRequestedCoachPanel(CoachPanelPresentation(kind: .startNudge, message: message, plan: snapshot.target))
     }
     #endif
 
@@ -5128,10 +5319,15 @@ final class TimerViewModel {
         guard state == .idle, !isOvertime else { return }
         refreshCoachModelsIfNeeded(now: now)
         let keys = currentDriftRuleKeys(now: now)
+        let userAway = systemIdleSeconds() >= 5 * 60
+        let roleDecision = appRole(key: frontmost.browserHost ?? frontmost.bundleIdentifier ?? "", name: frontmost.displayName ?? frontmost.appName ?? "", now: now)
+        let host = settings?.coachCollectRawDomains == true ? frontmost.browserHost : nil
+        let temporaryRole = coachGuardTempKinds[(host ?? frontmost.bundleIdentifier ?? "").lowercased()]
+        let markedWork = temporaryRole?.kind == .work && (temporaryRole?.until ?? .distantPast) > now
         let kind = DriftMonitor.classify(
             bundleIdentifier: frontmost.bundleIdentifier,
             appName: frontmost.appName,
-            browserHost: settings?.coachCollectRawDomains == true ? frontmost.browserHost : nil,
+            browserHost: host,
             displayName: frontmost.displayName,
             category: frontmost.category,
             confirmedKeys: keys.confirmed,
@@ -5141,10 +5337,13 @@ final class TimerViewModel {
             // Real derailers still count, so the menu bar counter still shows "YouTube 12m".
             pacingPressure: hasDeclaredOwnWorkWindows && currentOwnWorkWindow(now: now) == nil ? nil : currentPacing(now: now).pressure,
             busyworkContexts: busyworkContexts,
-            userAway: systemIdleSeconds() >= 5 * 60,
-            role: appRole(key: frontmost.browserHost ?? frontmost.bundleIdentifier ?? "", name: frontmost.displayName ?? frontmost.appName ?? "", now: now).role
+            userAway: userAway,
+            role: markedWork ? .tool : roleDecision.role
         )
         driftMonitor.record(at: now, seconds: seconds, kind: kind, switchesPerMinute: frontmost.switchesPerMinute)
+        recordCoachGuardSample(frontmost, driftKind: kind, role: roleDecision, userAway: userAway, seconds: seconds, now: now)
+        contractFrontBundle = frontmost.bundleIdentifier
+        recordContractPull(now: now)
     }
 
     /// Seconds that count toward the daily goal (`GoalDataBuilder.goalScope`): the ★ #1 project,
@@ -5231,7 +5430,7 @@ final class TimerViewModel {
 
     /// The ambient menu bar counter: "YouTube 23m" / "Drift 23m" while drifting in a focus window.
     var driftMenuBarText: String? {
-        guard settings?.coachShowDriftInMenuBar == true, state == .idle, !isOvertime,
+        guard idleCoachingEnabled, !coachQuietNow(), settings?.coachShowDriftInMenuBar == true, state == .idle, !isOvertime,
               let drift = currentDrift else { return nil }
         return CoachDriftCounter.text(for: drift)
     }
@@ -5262,7 +5461,8 @@ final class TimerViewModel {
         if currentDrift != assessment { currentDrift = assessment }
         currentFocusWindow = window
 
-        guard settings.coachIdleStarterEnabled, assessment.isActive, assessment.level > .ok,
+        guard idleCoachingEnabled, assessment.isActive, assessment.level > .ok,
+              coachGuardLastInterruptAt.map({ now.timeIntervalSince($0) >= CoachGuard.reInterruptGap }) ?? true,
               coachPanel == nil, pauseScreen == nil,
               CoachRescueCadence.shouldDecide(level: assessment.level, baseLevel: assessment.baseLevel, windowStart: window.start, last: lastRescueDecision, now: now)
         else { return false }
@@ -5282,23 +5482,9 @@ final class TimerViewModel {
             return false
         }
 
-        let pauseVerdict = CoachPauseScreenPolicy.verdict(.init(
-            enabled: settings.coachPauseScreenEnabled,
-            level: assessment.level,
-            windowStart: window.start,
-            now: now,
-            records: records,
-            guardrails: input
-        ))
-        if pauseVerdict == .escapeRateTooHigh, !pauseScreenShutoffLogged {
-            pauseScreenShutoffLogged = true
-            let rate = CoachPauseScreenPolicy.escapeRate(records: records, now: now) ?? 0
-            log("coach: pause screen switched off automatically, escape rate \(Int(rate * 100))% over 14 days (> 80%)")
-        }
         var candidates = CoachRescueCadence.candidateSurfaces(
             level: assessment.level,
-            panelEnabled: settings.coachOnScreenPromptsEnabled,
-            pauseScreenAllowed: pauseVerdict == .allowed
+            panelEnabled: settings.coachOnScreenPromptsEnabled
         )
         // v4 §3.5 (F5): outside learned windows a rescue stays on the menu-bar counter.
         if !CoachRescueWindowPolicy.allowsOnScreen(
@@ -5395,6 +5581,8 @@ final class TimerViewModel {
 
         case .panel:
             guard let style = arm.style else { return false }
+            // P1: re-check availability before logging a delivery.
+            guard coachMayPresent(.rescue, level: level, now: now) else { return false }
             let motivation = pickMotivation(situation: rescueSituation(level: level, facts: snapshot.facts, now: now), now: now)
             let usePseudoPanel: Bool = {
                 guard level <= .lost, pseudoProductivityFocusName(snapshot) != nil, case .pseudo = assessment.dominantSignal else { return false }
@@ -5424,7 +5612,7 @@ final class TimerViewModel {
                 .shown, "\(usePseudoPanel ? "Pseudo-work check" : "Rescue L\(level.rawValue)"): \(message.hook)",
                 code: usePseudoPanel ? .pseudoCheck : .rescue, attemptID: attempt.id, hook: message.hook, at: now
             )
-            presentCoachPanel(CoachPanelPresentation(
+            let shown = presentCoachPanel(CoachPanelPresentation(
                 kind: usePseudoPanel ? .pseudoProductivity : .rescue,
                 message: message,
                 plan: rescue.ask.target ?? snapshot.target,
@@ -5435,34 +5623,737 @@ final class TimerViewModel {
                 ask: rescue.ask,
                 footerHint: hotkeyFooterHint
             ))
-            lastIdleStarterSuppressionReason = nil
-            return true
+            if shown { lastIdleStarterSuppressionReason = nil }
+            return shown
 
         case .pauseScreen:
-            guard let style = arm.style else { return false }
-            let motivation = pickMotivation(situation: CoachSituation.isLateNight(now) ? .lateNight : .spiral, now: now)
-            let attempt = coachEngine.recordDeliveredIntervention(
-                kind: .strongPrompt, riskScore: 1, sessionId: nil, now: now,
-                surface: .strongWindow, style: style, contextKey: contextKey
+            // Historical attempts still decode, but never authorize a full-screen intervention.
+            return false
+        }
+    }
+
+    // MARK: - Contract: optional, manual popover plan and ledger
+
+    #if DEBUG
+    /// Legacy preview only. The automatic tracker and coach never present a gate.
+    private(set) var frictionGate: CoachFrictionGate?
+    @ObservationIgnored var frictionGateHost: (any CoachFrictionGateHosting)?
+    @ObservationIgnored private var contractAllowances: [String: Date] = [:]
+    @ObservationIgnored private var contractLastGateAt: [String: Date] = [:]
+    #endif
+    /// The popover's contract card (rebuilt on the coach tick, never while drawing).
+    private(set) var contractCard: ContractCardState?
+
+    @ObservationIgnored private var contractResult: CoachContract.DayResult?
+    @ObservationIgnored private var contractResultDirty = false
+    @ObservationIgnored private var contractFrontBundle: String?
+    @ObservationIgnored private var contractSensing: (day: String, seconds: [String: Int]) = ("", [:])
+    @ObservationIgnored private var contractSensingHiddenDay: String?
+    /// Test hook: replaces `NSWorkspace.open` for the user-initiated Automation settings link.
+    @ObservationIgnored var contractOpenURL: ((URL) -> Void)?
+
+    var contractStore: CoachContractStore { CoachContractStore(defaults: defaults) }
+
+    /// The project the contract counts: the terms' name, else the goal's project, else the
+    /// top-ranked active project.
+    func contractProject() -> Project? {
+        let projects = (modelContext.flatMap { try? $0.fetch(FetchDescriptor<Project>()) } ?? []).filter { !$0.archived }
+        if let name = contractStore.terms?.projectName, let match = projects.first(where: { $0.name == name }) { return match }
+        if case .project(_, let name) = dailyGoal().scope, let match = projects.first(where: { $0.name == name }) { return match }
+        return projects.filter { $0.priorityRank != nil }.min { ($0.priorityRank ?? 99) < ($1.priorityRank ?? 99) } ?? projects.first
+    }
+
+    /// Preview history-based defaults without opting in or starting an experiment.
+    @discardableResult
+    func contractTerms(now: Date = Date()) -> CoachContract.Terms? {
+        if let terms = contractStore.terms { return terms }
+        guard modelContext != nil, let project = contractProject() else { return nil }
+        let derived = deriveContractDefaults(project: project, now: now)
+        let terms = CoachContract.Terms(
+            blocks: derived.blocks,
+            replacementURL: derived.replacementURL,
+            ifThen: derived.replacementURL.map { "open \(URL(string: $0)?.host ?? $0) and solve one problem" },
+            projectName: project.name,
+            enabled: false
+        )
+        return terms
+    }
+
+    /// What 6 weeks of history say (starts, finished sizes, the site used in the project's blocks).
+    func deriveContractDefaults(project: Project, now: Date = Date()) -> CoachContract.Defaults {
+        let since = now.addingTimeInterval(-42 * 86400)
+        let sessions = (historyReader?.focusSessions(since: since) ?? []).filter { $0.project?.id == project.id }
+        var domains: [String: Int] = [:]
+        if let modelContext, storesActivityHours {
+            let projectID = project.id
+            let rows = (try? modelContext.fetch(FetchDescriptor<ActivityHour>(predicate: #Predicate { $0.inBlock && $0.hourStart >= since }))) ?? []
+            for row in rows where row.projectID == projectID { domains[row.key, default: 0] += row.seconds }
+        }
+        return CoachContract.derive(
+            starts: sessions.map(\.startedAt),
+            finishedMinutes: sessions.filter(\.completed).map { Int(($0.actualDuration / 60).rounded()) },
+            inBlockDomains: domains
+        )
+    }
+
+    /// Replaces the terms (Settings). A change to blocks applies from the next evening that has
+    /// no contract yet; tonight's stays as committed.
+    func setContractTerms(_ terms: CoachContract.Terms) {
+        contractStore.terms = terms
+        refreshContractCard()
+    }
+
+    /// Re-derives the terms from history, keeping your URL, plan and switches.
+    func resetContractTermsFromHistory(now: Date = Date()) {
+        guard let project = contractProject() else { return }
+        let derived = deriveContractDefaults(project: project, now: now)
+        var terms = contractStore.terms ?? CoachContract.Terms(blocks: derived.blocks, enabled: false)
+        terms.blocks = derived.blocks
+        if terms.replacementURL == nil { terms.replacementURL = derived.replacementURL }
+        terms.projectName = project.name
+        setContractTerms(terms)
+    }
+
+    func contractDay(now: Date = Date()) -> CoachContract.Day? {
+        let key = CoachContract.dayKey(now)
+        if let cache = contractDayCache, cache.key == key { return cache.day }
+        let stored = contractStore.day(key)
+        let day = stored?.status == .auto ? nil : stored
+        contractDayCache = (key, day)
+        return day
+    }
+    @ObservationIgnored private var contractDayCache: (key: String, day: CoachContract.Day?)?
+
+    /// Tonight as the terms would make it, before anyone answered.
+    private func contractDraft(_ terms: CoachContract.Terms, status: CoachContract.Status, now: Date, blocks: [CoachContract.Block]? = nil) -> CoachContract.Day {
+        let key = CoachContract.dayKey(now)
+        return CoachContract.Day(
+            day: key,
+            blocks: blocks ?? terms.blocks,
+            leadMinutes: terms.leadMinutes,
+            status: status,
+            arm: .manual,
+            committedAt: now,
+            projectName: terms.projectName
+        )
+    }
+
+    /// Only an explicit choice can create a day. `.auto` is decode-only.
+    @discardableResult
+    func commitContract(_ status: CoachContract.Status, oneBlock: Bool = false, now: Date = Date()) -> CoachContract.Day? {
+        guard status != .auto, idleCoachingEnabled, !coachQuietNow(now),
+              let terms = contractStore.terms, terms.enabled else { return nil }
+        let blocks = oneBlock ? Array(terms.blocks.prefix(1)) : terms.blocks
+        let day = contractDraft(terms, status: status, now: now, blocks: blocks)
+        contractStore.save(day)
+        contractDayCache = nil
+        contractResult = nil
+        _ = contractLedgerResult(now: now)
+        coachJournal.record(status == .skipped ? .declined : .logged,
+                            "Contract \(status.rawValue): \(CoachContract.summary(blocks)).",
+                            code: .contractCommit, at: now)
+        refreshContractCard(now: now)
+        return day
+    }
+
+    /// Both legacy switches feed the single "Help me start" control.
+    private var idleCoachingEnabled: Bool {
+        settings?.antiProcrastinationEnabled == true && settings?.coachIdleStarterEnabled == true
+    }
+
+    private func allowsIdlePanel(at now: Date) -> Bool {
+        idleCoachingEnabled && settings?.coachOnScreenPromptsEnabled == true && !coachQuietNow(now)
+    }
+
+    /// An explicit opt-out is a hard boundary for every idle coach surface.
+    func coachQuietNow(_ now: Date = Date()) -> Bool {
+        if isReleased(at: now) || (coachQuietUntil.map { now < $0 } ?? false) { return true }
+        return coachQuietHoursNow(now)
+    }
+
+    /// The configured quiet interval alone (no snooze, no Done).
+    private func coachQuietHoursNow(_ now: Date) -> Bool {
+        guard let settings else { return false }
+        return CoachGuardrails.isQuietHours(now, start: settings.coachQuietStartMinute, end: settings.coachQuietEndMinute)
+    }
+
+    func evaluateContract(now: Date = Date()) {
+        if idleCoachingEnabled, coachIdleTickCount % 4 == 0, contractStore.terms?.enabled == true,
+           contractDay(now: now)?.status == .committed {
+            flushContractLedger(now: now)
+        }
+        refreshContractCard(now: now)
+    }
+
+    /// Passive accounting only. Legacy terms, including redirect=true, never authorize an action.
+    private func recordContractPull(now: Date) {
+        guard let current = coachGuardLog.samples.last, current.kind == .derailer, current.at == now,
+              idleCoachingEnabled, contractStore.terms?.enabled == true, let day = contractDay(now: now), day.status == .committed,
+              CoachContract.protectedInterval(day, now: now) != nil,
+              state == .idle, !isOvertime, !coachQuietNow(now) else { return }
+        updateContractResult(now: now) {
+            guard !$0.met else { return }
+            $0.protectedPullSeconds += current.seconds
+            // Never label manual plans as part of the old friction/control experiment.
+            if $0.arm == .control { $0.silentDriftSeconds += current.seconds }
+        }
+    }
+
+    #if DEBUG
+    private func contractStartTarget(now: Date) -> (target: CoachStartTarget, title: String)? {
+        guard let project = contractProject() else { return nil }
+        let day = contractDay(now: now)
+        let minutes = day?.blocks.first?.minutes ?? contractStore.terms?.blocks.first?.minutes ?? regularMinutes
+        let task = DailyTaskPlanner.nextTask(todayTasks(), on: now, for: project.id)?.title
+            ?? (historyReader?.focusSessions(since: now.addingTimeInterval(-14 * 86400)) ?? [])
+                .last { $0.project?.id == project.id && ($0.intentText?.isEmpty == false) }?.intentText
+        let target = CoachStartTarget(minutes: minutes, name: project.name, projectID: project.id, priorityID: nil, taskTitle: task)
+        return (target, "Start \(minutes) on \(task ?? project.name)")
+    }
+
+    /// Leaves the pause: start the block, open anyway for 5 minutes, or close (Esc).
+    @discardableResult
+    func performFrictionGateExit(_ exit: CoachFrictionGateExit, now: Date = Date()) -> Bool {
+        guard let gate = frictionGate else { return false }
+        frictionGate = nil
+        frictionGateHost?.hideGate()
+        switch exit {
+        case .start:
+            updateContractResult(now: now) { $0.gateStarts += 1 }
+            coachJournal.record(.started, "Contract pause → started a block (\(gate.name)).", code: .contractGate, at: now)
+            if let url = contractStore.terms?.replacementURL.flatMap(URL.init(string:)) {
+                if let contractOpenURL { contractOpenURL(url) } else { NSWorkspace.shared.open(url) }
+            }
+            guard let start = contractStartTarget(now: now) else { return startStarterBlock() }
+            return startCoachPlan(start.target)
+        case .openAnyway:
+            let key = CoachContract.dayKey(now)
+            guard contractStore.opensUsed(key) < CoachContract.opensPerEvening else { return false }
+            contractStore.noteOpen(key)
+            contractAllowances[gate.key] = now.addingTimeInterval(TimeInterval(CoachContract.openAnywayMinutes * 60))
+            updateContractResult(now: now) { $0.opensAnyway += 1 }
+            coachJournal.record(.declined, "Contract: opened \(gate.name) anyway (\(contractStore.opensUsed(key)) of \(CoachContract.opensPerEvening)).", code: .contractGate, at: now)
+        case .escape:
+            contractLastGateAt[gate.key] = now
+            coachJournal.record(.declined, "Contract pause closed (\(gate.name)).", code: .contractGate, at: now)
+        }
+        return true
+    }
+
+    #endif
+
+    // MARK: Contract ledger
+
+    /// Today's ledger row, with learning minutes and blocks read from the store.
+    func contractLedgerResult(now: Date = Date()) -> CoachContract.DayResult? {
+        let key = CoachContract.dayKey(now)
+        guard let day = contractDay(now: now), day.status == .committed else { return nil }
+        if contractResult?.day != key {
+            contractResult = contractStore.ledger[key] ?? CoachContract.DayResult(
+                day: key, arm: day.arm, status: day.status,
+                plannedMinutes: day.plannedMinutes, plannedBlocks: day.blocks.count
             )
-            pendingCoachAttemptID = attempt.id
-            noteMotivationShown(motivation ?? nil, attemptID: attempt.id, at: now)
-            coachJournal.record(
-                .shown, "Pause screen (rescue L\(level.rawValue)).",
-                code: .rescue, attemptID: attempt.id, hook: rescue.longFact, at: now
+        }
+        contractResult?.status = day.status
+        contractResult?.arm = day.arm
+        contractResult?.plannedMinutes = day.plannedMinutes
+        contractResult?.plannedBlocks = day.blocks.count
+        if let project = contractProject(), let midnight = CoachContract.midnight(of: key) {
+            let calendar = Calendar.current
+            guard let from = calendar.date(bySettingHour: CoachContract.dayStartHour, minute: 0, second: 0, of: midnight),
+                  let to = calendar.date(byAdding: .day, value: 1, to: from) else { return nil }
+            let sessions = (historyReader?.focusSessions(since: from) ?? []).filter { $0.project?.id == project.id && $0.startedAt < to }
+            contractResult?.learningMinutes = Int(sessions.reduce(0) { $0 + $1.actualDuration } / 60)
+            contractResult?.blocksDone = sessions.filter(\.completed).count
+        }
+        contractResult?.sensingGapSeconds = contractSensing.day == key ? contractSensing.seconds.values.reduce(0, +) : 0
+        return contractResult
+    }
+
+    private func updateContractResult(now: Date, _ change: (inout CoachContract.DayResult) -> Void) {
+        let key = CoachContract.dayKey(now)
+        if contractResult?.day != key { _ = contractLedgerResult(now: now) }
+        guard var result = contractResult, result.day == key else { return }
+        change(&result)
+        contractResult = result
+        contractResultDirty = true
+    }
+
+    /// Writes today's row (defaults and `contract-ledger.json`).
+    func flushContractLedger(now: Date = Date()) {
+        guard let result = contractLedgerResult(now: now) else { return }
+        let stored = contractStore.ledger[result.day]
+        guard contractResultDirty || stored != result else { return }
+        contractStore.saveResult(result)
+        contractResultDirty = false
+        guard !isEvidenceMode else { return }
+        let url = AppIsolation.supportDirectory.appendingPathComponent("contract-ledger.json")
+        let rows = contractStore.ledger.values.sorted { $0.day < $1.day }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(rows) { try? data.write(to: url, options: .atomic) }
+    }
+
+    func contractProgress(now: Date = Date()) -> CoachContract.Progress {
+        var results = Array(contractStore.ledger.values)
+        if let today = contractLedgerResult(now: now) {
+            results.removeAll { $0.day == today.day }
+            results.append(today)
+        }
+        return CoachContract.progress(results: results, today: CoachContract.dayKey(now), experimentStart: contractStore.experimentStart)
+    }
+
+    /// Rebuilds the popover card. Never called while drawing.
+    func refreshContractCard(now: Date = Date()) {
+        guard idleCoachingEnabled, let terms = contractStore.terms, terms.enabled, !coachQuietNow(now) else {
+            if contractCard != nil { contractCard = nil }
+            return
+        }
+        let day = contractDay(now: now)
+        let project = terms.projectName ?? "Focus"
+        let progress = contractProgress(now: now)
+        var card = ContractCardState(title: "", detail: "", progress: "", needsCommit: false, isProtectedNow: false, isControl: false)
+        if let day {
+            let done = contractLedgerResult(now: now)?.learningMinutes ?? 0
+            card.title = "Tonight · \(project) \(done) of \(day.plannedMinutes) min"
+            switch day.status {
+            case .skipped:
+                card.detail = "No plan tonight."
+            case .committed, .auto:
+                if let protected = CoachContract.protectedInterval(day, now: now) {
+                    card.isProtectedNow = true
+                    card.detail = "Planned time until \(Self.clockLabel(protected.end))."
+                } else if let first = CoachContract.firstProtected(day), now < first {
+                    card.detail = "\(CoachContract.summary(day.blocks)) · from \(Self.clockLabel(first))"
+                } else {
+                    card.detail = done >= day.plannedMinutes && day.plannedMinutes > 0 ? "Plan met." : "Planned time is over."
+                }
+                card.isControl = day.arm == .control
+            }
+        } else {
+            card.title = "Tonight · \(project) \(terms.summary)"
+            card.detail = "Not committed yet."
+            card.needsCommit = true
+        }
+        var parts: [String] = []
+        if progress.daysJudged > 0 { parts.append("met \(progress.daysMet) of \(progress.daysJudged)") }
+        parts.append(String(format: "Planned days (7 days): %.1f h", progress.learningHoursLast7))
+        card.progress = parts.joined(separator: " · ")
+        if card != contractCard { contractCard = card }
+    }
+
+    // MARK: Sensing check (audit §6.5)
+
+    /// A browser tab it couldn't read: counted per browser per day.
+    private func noteContractSensingGap(name: String, seconds: Int, now: Date) {
+        let key = CoachContract.dayKey(now)
+        if contractSensing.day != key { contractSensing = (key, [:]) }
+        contractSensing.seconds[name, default: 0] += seconds
+    }
+
+    /// The browser it couldn't read for 30+ minutes today, if any (and not hidden today).
+    func contractSensingGap(now: Date = Date()) -> (browser: String, minutes: Int)? {
+        let key = CoachContract.dayKey(now)
+        guard contractSensing.day == key, contractSensingHiddenDay != key,
+              let top = contractSensing.seconds.max(by: { $0.value < $1.value }),
+              top.value >= CoachContract.sensingGapMinutes * 60 else { return nil }
+        return (top.key, top.value / 60)
+    }
+
+    /// "Fix": asks for Automation consent by reading the tab once, and opens the pane.
+    func fixContractSensing(now: Date = Date()) {
+        if let bundle = contractFrontBundle, AppUsageEntry.isBrowserBundleIdentifier(bundle) {
+            _ = BrowserDomainResolver().resolve(bundleIdentifier: bundle, windowTitle: "", appName: "")
+        }
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+            if let contractOpenURL { contractOpenURL(url) } else { NSWorkspace.shared.open(url) }
+        }
+        coachJournal.record(.logged, "Sensing check: opened Automation settings.", code: .contractSensing, at: now)
+    }
+
+    func hideContractSensingToday(now: Date = Date()) {
+        contractSensingHiddenDay = CoachContract.dayKey(now)
+        refreshCoachPush(now: now)
+    }
+
+    // MARK: - Coach guard: never silent while you drift (9 Dec 2026, `CoachGuard`)
+
+    @ObservationIgnored private var coachGuardLog = CoachGuard.Log()
+    @ObservationIgnored private var coachGuardLastInterruptAt: Date?
+    @ObservationIgnored private var coachGuardLastAskAt: Date?
+    @ObservationIgnored private var coachGuardLastHourlyAt: Date?
+    @ObservationIgnored private var coachGuardBlockCache: (at: Date, start: Date?, end: Date?)?
+    /// One-hour answers for things that can't hold a rule (a browser whose tab can't be read,
+    /// "It's work" on an interrupt).
+    @ObservationIgnored private var coachGuardTempKinds: [String: (kind: CoachGuard.Kind, until: Date)] = [:]
+    /// Test hook: the guard's view of the last 90 minutes.
+    var coachGuardSamples: [CoachGuard.Sample] { coachGuardLog.samples }
+
+    /// One tick of the frontmost context, in the guard's terms.
+    private func recordCoachGuardSample(
+        _ frontmost: DriftFrontmost, driftKind: DriftSampleKind, role: AppRoleDecision,
+        userAway: Bool, seconds: Int, now: Date
+    ) {
+        guard seconds > 0, let bundle = frontmost.bundleIdentifier, !bundle.isEmpty else { return }
+        let lowerBundle = bundle.lowercased()
+        if lowerBundle == Bundle.main.bundleIdentifier?.lowercased() || lowerBundle == "com.focusflow.app"
+            || AppUsageTracker.isIgnoredSystemBundleIdentifier(bundle) { return }
+        let host = settings?.coachCollectRawDomains == true ? frontmost.browserHost?.lowercased() : nil
+        let isBrowser = AppUsageEntry.isBrowserBundleIdentifier(bundle)
+        let key = host ?? lowerBundle
+        let name = (frontmost.displayName?.isEmpty == false ? frontmost.displayName : nil) ?? host ?? frontmost.appName ?? bundle
+        let usage = UsageSample(day: .distantPast, appName: name, bundleIdentifier: host.map { "domain:\($0)" } ?? bundle, outsideFocusSeconds: 1)
+        if DerailerClassifier.isSystemProcess(usage) { return }
+
+        var unread = false
+        let kind: CoachGuard.Kind
+        if userAway {
+            kind = .away
+        } else if let temp = coachGuardTempKinds[key], temp.until > now {
+            kind = temp.kind
+        } else if case .derailer = driftKind {
+            kind = .derailer
+        } else if callDetectorProvider?() ?? CallDetector.shared.inCall(frontmostDomain: host, now: now) {
+            kind = .call
+        } else if role.source == .user || role.role == .tool {
+            kind = .work
+        } else if role.role == .pull {
+            kind = .derailer
+        } else if isBrowser && host == nil {
+            // A browser tab it can't read: the next X must not hide here (Cra, 9 Dec 2026).
+            kind = .unclear
+            unread = true
+            noteContractSensingGap(name: frontmost.appName ?? bundle, seconds: seconds, now: now)
+        } else if DerailerClassifier.isWorkTool(usage) || AppRoleBook.isOffice(key, name: name) || frontmost.category == .productive {
+            kind = .work
+        } else if frontmost.category == .distracting {
+            kind = .derailer
+        } else {
+            kind = .unclear
+        }
+        coachGuardLog.record(.init(at: now, seconds: seconds, kind: kind, key: key, name: name, isUnreadBrowser: unread))
+    }
+
+    /// Test hook for call detection (nil reads CoreAudio/CoreMediaIO).
+    @ObservationIgnored var callDetectorProvider: (() -> Bool)?
+
+    /// Latest block start and end in the last 36 hours (any project), cached for a minute.
+    private func coachGuardBlockTimes(now: Date) -> (start: Date?, end: Date?) {
+        if let cache = coachGuardBlockCache, now.timeIntervalSince(cache.at) < 60, cache.at <= now {
+            return (cache.start, cache.end)
+        }
+        let sessions = historyReader?.focusSessions(since: now.addingTimeInterval(-36 * 3600)) ?? []
+        let start = sessions.map(\.startedAt).max()
+        let end = sessions.compactMap(\.endedAt).filter { $0 <= now }.max()
+        coachGuardBlockCache = (now, start, end)
+        return (start, end)
+    }
+
+    /// Workday 09:00–19:00: an hour in office tools or calls is the day job, not lost time.
+    private func coachGuardOfficeHours(_ now: Date) -> Bool {
+        let calendar = Calendar.current
+        guard (9..<19).contains(calendar.component(.hour, from: now)) else { return false }
+        if let type = settledDayType(now: now) { return type == .workday }
+        let weekday = calendar.component(.weekday, from: now)
+        return weekday != 1 && weekday != 7
+    }
+
+    /// Runs every 15 s. Interrupts a derailer, asks about time it can't place, and checks in
+    /// hourly when no block happened. Returns true when it put something on screen.
+    @discardableResult
+    func evaluateCoachGuard(now: Date = Date()) -> Bool {
+        guard let settings, idleCoachingEnabled, settings.coachOnScreenPromptsEnabled else { return false }
+        let sessionActive = state != .idle || isOvertime
+        if sessionActive {
+            coachGuardBlockCache = nil
+            return false
+        }
+        let blocks = coachGuardBlockTimes(now: now)
+        coachGuardTempKinds = coachGuardTempKinds.filter { $0.value.until > now }
+        let store = CoachQuestionStore(defaults: defaults)
+        let settled = Set(coachGuardLog.samples.map(\.key)).filter { key in
+            store.snoozedUntil(Self.coachGuardAskID(key)).map { $0 > now } ?? false
+        }
+        let goal = dailyGoal(now: now).seconds
+        let input = CoachGuard.Input(
+            now: now,
+            sessionActive: sessionActive,
+            panelShowing: coachPanel != nil || pauseScreen != nil,
+            quietHours: coachQuietNow(now),
+            screenShare: shouldSuppressGuardianPopups(using: settings),
+            userIdleSeconds: systemIdleSeconds(),
+            quietUntil: coachQuietUntil,
+            log: coachGuardLog,
+            goalMet: goal > 0 && goalProgressSeconds(now: now) >= goal,
+            lastBlockActivity: [blocks.start, blocks.end].compactMap { $0 }.max(),
+            lastInterruptAt: coachGuardLastInterruptAt,
+            lastAskAt: coachGuardLastAskAt,
+            lastHourlyAt: coachGuardLastHourlyAt,
+            settledKeys: settled,
+            officeHours: coachGuardOfficeHours(now)
+        )
+        // P1: the guard proposes, the presentation gate decides. A held candidate logs no attempt
+        // and does not start the guard's own repeat timer, so a later genuine moment still counts.
+        switch CoachGuard.decide(input) {
+        case .none:
+            return false
+        case .interrupt(let name, let key, let minutes):
+            guard coachMayPresent(.rescue, questionID: Self.coachGuardInterruptID(key), now: now) else { return false }
+            coachGuardLastInterruptAt = now
+            return presentCoachGuardInterrupt(name: name, key: key, minutes: minutes, now: now)
+        case .ask(let key, let name, let minutes, let unread):
+            guard coachMayPresent(.question, questionID: Self.coachGuardAskID(key), now: now) else { return false }
+            coachGuardLastAskAt = now
+            return presentCoachGuardAsk(key: key, name: name, minutes: minutes, unreadBrowser: unread, now: now)
+        case .hourly(let lines, let sinceBlock):
+            guard coachMayPresent(.rescue, questionID: CoachPresentationGate.guardHourlyID, now: now) else { return false }
+            coachGuardLastHourlyAt = now
+            return presentCoachGuardHourly(lines: lines, minutesSinceBlock: sinceBlock, now: now)
+        }
+    }
+
+    static func coachGuardAskID(_ key: String) -> String { CoachPresentationGate.guardAskPrefix + key }
+    static func coachGuardInterruptID(_ key: String) -> String { CoachPresentationGate.guardInterruptPrefix + key }
+
+    /// The push message for the menu bar and the idle popover (`CoachPush`). Nil: nothing to push.
+    private(set) var coachPush: CoachPush?
+
+    /// Rebuilds `coachPush`. Runs on the coach tick and when a block ends, never while drawing.
+    func refreshCoachPush(now: Date = Date()) {
+        guard let settings, idleCoachingEnabled, settings.coachShowDriftInMenuBar, !coachQuietNow(now) else {
+            if coachPush != nil { coachPush = nil }
+            return
+        }
+        let goal = dailyGoal(now: now)
+        let pacing = currentPacing(now: now)
+        let slot = Int(now.timeIntervalSince1970 / 600)
+        let pool = coachGuardLinePool()
+        let longLine = pool.isEmpty ? CoachOnePercent.compounding : pool[slot % pool.count].text
+        let ownShort = DailyReminder.ownLines(why: settings.coachMyWhyLines, antiVision: settings.lifeAntiVision, vision: nil).map(\.text)
+        let goalName: String? = {
+            if case .project(_, let name) = goal.scope { return name }
+            return nil
+        }()
+        let push = CoachGuard.push(
+            now: now,
+            sessionActive: state != .idle || isOvertime,
+            quietHours: coachQuietNow(now),
+            doneMinutes: Int(goalProgressSeconds(now: now) / 60),
+            goalMinutes: Int(goal.seconds / 60),
+            goalName: goalName,
+            atRisk: pacing.tier == .atRisk,
+            log: coachGuardLog,
+            ownShortLines: ownShort,
+            longLine: longLine,
+            slot: slot
+        )
+        var final = push
+        // Sensing check (audit §6.5): say so when it can't see, until fixed or hidden.
+        if let gap = contractSensingGap(now: now), state == .idle {
+            final = CoachPush(
+                menuText: CoachContract.sensingText(browser: gap.browser),
+                isUrgent: true,
+                headline: "I can't see which site is open in \(gap.browser).",
+                line: "\(gap.minutes) min today I couldn't read. Allow FocusFlow under Privacy & Security → Automation, so a distraction there gets met in time.",
+                leak: nil,
+                fixesSensing: true
             )
-            presentPauseScreen(CoachPauseScreenPresentation(
-                style: style,
-                headline: motivation ?? nil,
-                fact: rescue.longFact,
-                starterMinutes: rescue.starterMinutes,
-                attemptID: attempt.id,
-                level: level,
-                lateNight: rescue.lateNight,
-                createdAt: now
-            ))
-            lastIdleStarterSuppressionReason = nil
-            return true
+        }
+        if final != coachPush { coachPush = final }
+    }
+
+    /// Koe questions and grounding lines, with your own why / anti-vision every third line.
+    private func coachGuardLinePool() -> [DailyReminderLine] {
+        let style = settings?.coachStyle ?? .challenger
+        let starter = CoachStarterBlock.clampedMinutes(settings?.coachStarterBlockMinutes ?? CoachStarterBlock.defaultMinutes)
+        let own = DailyReminder.ownLines(why: settings?.coachMyWhyLines ?? [], antiVision: settings?.lifeAntiVision, vision: settings?.lifeVision)
+        let library = DailyReminder.libraryLines(style: style, starterMinutes: starter)
+        var pool: [DailyReminderLine] = []
+        for (index, line) in library.enumerated() {
+            pool.append(line)
+            if index % 2 == 1, !own.isEmpty { pool.append(own[(index / 2) % own.count]) }
+        }
+        return pool
+    }
+
+    /// A thought-provoking line for every guard prompt: Dan Koe's interrupt questions, the
+    /// challenging lines, and every other time your own why / anti-vision, in rotation.
+    func coachGuardProvocation() -> CoachDetail {
+        let pool = coachGuardLinePool()
+        guard !pool.isEmpty else { return .houseLine(CoachOnePercent.compounding) }
+        let indexKey = "focusflow.coachGuard.lineIndex"
+        let index = defaults.integer(forKey: indexKey)
+        defaults.set(index + 1, forKey: indexKey)
+        let line = pool[index % pool.count]
+        if line.isOwn { return .why(line.text) }
+        let author = line.attribution.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+        if line.isQuestion || author.isEmpty || author.contains("≈") { return .houseLine(line.text) }
+        return .houseLine("\(line.text) (\(author))")
+    }
+
+    /// "Today: 25 of 180 min · 1 block done · 155 min to go."
+    private func coachGuardScoreLine(_ snapshot: CoachSnapshot) -> String {
+        CoachGuard.scoreLine(doneMinutes: snapshot.facts.doneMinutesToday, goalMinutes: snapshot.facts.goalMinutes, blocksDone: snapshot.facts.sessionsToday)
+    }
+
+    private func coachGuardSizes(recommended: Int) -> (sizes: [Int], recommended: Int) {
+        let sizes = Array(Set([5, 15, regularMinutes])).sorted()
+        return (sizes, sizes.contains(recommended) ? recommended : sizes[0])
+    }
+
+    private func coachGuardMessage(hook: String, detail: CoachDetail?, snapshot: CoachSnapshot) -> CoachComposedMessage {
+        var message = CoachComposedMessage(
+            style: settings?.coachStyle ?? .challenger,
+            trigger: .startNudge,
+            hook: hook,
+            detail: detail,
+            primaryTitle: "",
+            hookIsFact: true
+        )
+        message.motivation = coachGuardProvocation()
+        if let name = snapshot.topPriority?.title ?? snapshot.target.name, !name.isEmpty {
+            message.eyebrow = "#1 · \(name.uppercased())"
+        }
+        return message
+    }
+
+    private func presentCoachGuardInterrupt(name: String, key: String, minutes: Int, now: Date) -> Bool {
+        let style = settings?.coachStyle ?? .challenger
+        let snapshot = coachSnapshot(now: now, idleSeconds: 0, frontmostCategory: AppUsageTracker.shared.currentFrontmostCategory)
+        let priority = snapshot.topPriority?.title ?? snapshot.target.name
+        let score = coachGuardScoreLine(snapshot)
+        let attempt = coachEngine.recordDeliveredIntervention(
+            kind: .strongPrompt, riskScore: 1, sessionId: nil, now: now,
+            surface: .panel, style: style, contextKey: "guard.interrupt"
+        )
+        pendingCoachAttemptID = attempt.id
+        let hook = CoachGuard.interruptHook(name: name, minutes: minutes, priority: priority)
+        let message = coachGuardMessage(hook: hook, detail: .fact(score), snapshot: snapshot)
+        let sizes = coachGuardSizes(recommended: 5)
+        var target = snapshot.target
+        target.minutes = sizes.recommended
+        coachJournal.record(.shown, "Guard interrupt: \(hook)", code: .guardInterrupt, attemptID: attempt.id, hook: hook, at: now)
+        presentCoachPanel(CoachPanelPresentation(
+            kind: .rescue,
+            message: message,
+            plan: target,
+            attemptID: attempt.id,
+            contextName: name,
+            createdAt: now,
+            level: .lost,
+            sizeOptions: sizes.sizes,
+            recommendedMinutes: sizes.recommended,
+            questionID: Self.coachGuardInterruptID(key),
+            choices: [CoachQuestionChoice(id: "work", title: "It's work (1 h)")]
+        ))
+        return coachPanel != nil
+    }
+
+    private func presentCoachGuardAsk(key: String, name: String, minutes: Int, unreadBrowser: Bool, now: Date) -> Bool {
+        let snapshot = coachSnapshot(now: now, idleSeconds: 0, frontmostCategory: AppUsageTracker.shared.currentFrontmostCategory)
+        let hook = CoachGuard.askHook(name: name, minutes: minutes, unreadBrowser: unreadBrowser)
+        var message = CoachComposedMessage(
+            style: settings?.coachStyle ?? .challenger,
+            trigger: .startNudge,
+            hook: hook,
+            detail: .line(CoachGuard.askDetail(name: name, unreadBrowser: unreadBrowser)),
+            primaryTitle: "",
+            hookIsFact: true
+        )
+        message.motivation = .fact(coachGuardScoreLine(snapshot))
+        let answers: [CoachGuard.AskAnswer] = unreadBrowser ? [.distraction, .work, .notSure] : CoachGuard.AskAnswer.allCases
+        coachJournal.record(.shown, "Guard question: \(hook)", code: .guardAsk, hook: hook, at: now)
+        presentCoachPanel(CoachPanelPresentation(
+            kind: .question,
+            message: message,
+            contextName: name,
+            createdAt: now,
+            questionID: Self.coachGuardAskID(key),
+            choices: answers.map { CoachQuestionChoice(id: $0.rawValue, title: $0.title) }
+        ))
+        return coachPanel != nil
+    }
+
+    private func presentCoachGuardHourly(lines: [CoachGuard.Line], minutesSinceBlock: Int?, now: Date) -> Bool {
+        let style = settings?.coachStyle ?? .challenger
+        let snapshot = coachSnapshot(now: now, idleSeconds: 0, frontmostCategory: AppUsageTracker.shared.currentFrontmostCategory)
+        let hook = CoachGuard.hourlyHook(minutesSinceBlock: minutesSinceBlock)
+        let breakdown = CoachGuard.breakdownText(lines)
+        let fact = breakdown.isEmpty ? coachGuardScoreLine(snapshot) : "Last hour: \(breakdown). \(coachGuardScoreLine(snapshot))"
+        let message = coachGuardMessage(hook: hook, detail: .fact(fact), snapshot: snapshot)
+        let attempt = coachEngine.recordDeliveredIntervention(
+            kind: .strongPrompt, riskScore: 0.6, sessionId: nil, now: now,
+            surface: .panel, style: style, contextKey: "guard.hourly"
+        )
+        pendingCoachAttemptID = attempt.id
+        let sizes = coachGuardSizes(recommended: regularMinutes)
+        var target = snapshot.target
+        target.minutes = sizes.recommended
+        coachJournal.record(.shown, "Guard hourly: \(hook) \(fact)", code: .guardHourly, attemptID: attempt.id, hook: hook, at: now)
+        presentCoachPanel(CoachPanelPresentation(
+            kind: .rescue,
+            message: message,
+            plan: target,
+            attemptID: attempt.id,
+            createdAt: now,
+            level: .drifting,
+            sizeOptions: sizes.sizes,
+            recommendedMinutes: sizes.recommended,
+            questionID: CoachPresentationGate.guardHourlyID,
+            choices: CoachGuard.HourlyAnswer.allCases.map { CoachQuestionChoice(id: $0.rawValue, title: $0.title) }
+        ))
+        return coachPanel != nil
+    }
+
+    /// A chip on a guard panel was tapped.
+    private func answerCoachGuard(_ choice: CoachQuestionChoice, panel: CoachPanelPresentation, now: Date) {
+        guard let id = panel.questionID else { return }
+        let name = panel.contextName ?? "That"
+        if id.hasPrefix(CoachPresentationGate.guardInterruptPrefix) {
+            let key = String(id.dropFirst(CoachPresentationGate.guardInterruptPrefix.count))
+            coachGuardTempKinds[key] = (.work, now.addingTimeInterval(3600))
+            // Don't immediately re-prompt from the samples the user just corrected.
+            coachGuardLog.relabel(key: key, as: .work)
+            driftMonitor.clearDerailer(named: name)
+            coachGuardLastInterruptAt = nil
+            coachGuardLastHourlyAt = now
+            if let attemptID = panel.attemptID {
+                coachEngine.recordInterventionOutcome(.snoozed, skipReason: nil, attemptID: attemptID)
+            }
+            coachJournal.record(.declined, "Guard: \(name) is work for the next hour.", code: .guardInterrupt, at: now)
+        } else if id.hasPrefix(CoachPresentationGate.guardAskPrefix) {
+            let key = String(id.dropFirst(CoachPresentationGate.guardAskPrefix.count))
+            guard let answer = CoachGuard.AskAnswer(rawValue: choice.id) else { return }
+            let store = CoachQuestionStore(defaults: defaults)
+            let unread = panel.message.hook.contains("can't see the site")
+            switch answer {
+            case .distraction:
+                if unread || AppUsageEntry.isBrowserBundleIdentifier(key) {
+                    // A browser holds every site: mark it a pull for the next hour, not forever.
+                    coachGuardTempKinds[key] = (.derailer, now.addingTimeInterval(3600))
+                } else {
+                    setAppRole(key: key, kind: AppRoleBook.isHost(key) ? .website : .app, name: name, scope: .everywhere, role: .pull)
+                }
+                // You said so: it counts from now, so the interrupt comes without another wait.
+                coachGuardLog.relabel(key: key, as: .derailer)
+                coachGuardLastAskAt = now.addingTimeInterval(-CoachGuard.askGap)
+            case .work, .ownWork:
+                if unread || AppUsageEntry.isBrowserBundleIdentifier(key) {
+                    coachGuardTempKinds[key] = (.work, now.addingTimeInterval(3600))
+                } else {
+                    setAppRole(key: key, kind: AppRoleBook.isHost(key) ? .website : .app, name: name, scope: .everywhere, role: .tool)
+                }
+                coachGuardLog.relabel(key: key, as: .work)
+            case .notSure:
+                store.snooze(Self.coachGuardAskID(key), until: now.addingTimeInterval(3600))
+            }
+            coachJournal.record(.logged, "Guard: \(name) is \(answer.title.lowercased()).", code: .guardAsk, at: now)
+        } else if id == CoachPresentationGate.guardHourlyID {
+            guard let answer = CoachGuard.HourlyAnswer(rawValue: choice.id) else { return }
+            if let attemptID = panel.attemptID {
+                coachEngine.recordInterventionOutcome(.snoozed, skipReason: answer == .wasted ? .procrastinating : (answer == .office ? .urgentTask : .takingBreak), attemptID: attemptID)
+            }
+            coachJournal.record(.logged, "Guard hourly: \(answer.title.lowercased()).", code: .guardHourly, at: now)
         }
     }
 
@@ -5593,7 +6484,7 @@ final class TimerViewModel {
             case .waitForCalendar:
                 return false
             case .cue:
-                if shouldSuppressGuardianPopups(using: settings) { return false }
+                guard allowsIdlePanel(at: now), !shouldSuppressGuardianPopups(using: settings) else { return false }
                 presentPlannedCue(block, now: now)
                 changed = true
                 return true
@@ -5645,7 +6536,7 @@ final class TimerViewModel {
     @discardableResult
     func evaluateDailyPlanInvite(now: Date = Date()) -> Bool {
         guard let settings, canUsePlannedBlocks(), settings.coachOnScreenPromptsEnabled,
-              settings.coachIdleStarterEnabled else { return false }
+              idleCoachingEnabled else { return false }
         let store = CoachDailyPlanInviteStore(defaults: defaults)
         var inviteLog = store.load(now: now)
         let availability = currentCalendarAvailability(now: now)
@@ -5658,7 +6549,7 @@ final class TimerViewModel {
             quietHours: CoachGuardrails.isQuietHours(now, start: settings.coachQuietStartMinute, end: settings.coachQuietEndMinute),
             calendarBusy: availability.isBusyNow,
             screenShare: shouldSuppressGuardianPopups(using: settings),
-            released: isInReleaseWindow || (coachQuietUntil.map { $0 > now } ?? false),
+            released: isReleased(at: now) || (coachQuietUntil.map { $0 > now } ?? false),
             userIdleSeconds: systemIdleSeconds(),
             panelShowing: coachPanel != nil || pauseScreen != nil,
             log: inviteLog,
@@ -5785,7 +6676,6 @@ final class TimerViewModel {
     @ObservationIgnored private var returnHazardCache: (day: Date, hazard: CoachReturnHazard)?
     /// This break end drew the return panel (learner B's treated arm).
     @ObservationIgnored private(set) var returnLadderTreated = false
-    @ObservationIgnored private var suppressBackAtOffer = false
     /// Tests: force the return experiment's arm (nil: randomise).
     @ObservationIgnored var cycleArmOverride: Bool?
 
@@ -5910,7 +6800,7 @@ final class TimerViewModel {
     /// Break end (§3.2, learner B): the return panel with probability 0.7, else only the
     /// notification and the break-over window. Every decision is logged for the lift estimate.
     private func beginReturnLadder(now: Date) {
-        guard let settings, settings.coachOnScreenPromptsEnabled, settings.coachIdleStarterEnabled else {
+        guard allowsIdlePanel(at: now) else {
             returnLadderTreated = false
             return
         }
@@ -5957,14 +6847,13 @@ final class TimerViewModel {
         case .none:
             return
         case .reentry:
-            guard returnLadderTreated, coachPanel == nil || coachPanel?.kind == .returnFromBreak else { return }
+            guard returnLadderTreated, allowsIdlePanel(at: now), coachPanel == nil || coachPanel?.kind == .returnFromBreak else { return }
             coachJournal.record(.shown, "Re-entry offer at +\(reentry / 60) min.", code: .returnLadder, at: now)
             presentReturnPanel(reentry: true, now: now)
         case .close:
             coachJournal.record(.logged, "Break closed \(CoachReturnLadder.closeSeconds / 60) min over.", code: .returnLadder, at: now)
             if coachPanel?.kind == .returnFromBreak { hideCoachPanel() }
-            suppressBackAtOffer = true
-            continueAfterCompletion(action: .endSession)
+            resolveCompletion(action: .endSession, now: now, automaticBreakClose: true)
         }
     }
 
@@ -5985,13 +6874,11 @@ final class TimerViewModel {
 
     // Walk-away
 
-    /// "Done for today" before 19:00 with the goal not met (§3.3): "Back at…?" A chip plans a
-    /// block with its cue; "Really done" closes it. Never blocks the ending itself.
+    /// A daytime return is optional. Silence leaves the user off duty.
     private func offerBackAt(now: Date) {
-        defer { suppressBackAtOffer = false }
-        guard !suppressBackAtOffer, let settings, settings.coachOnScreenPromptsEnabled, settings.coachIdleStarterEnabled,
-              !isPrivate, coachPanel == nil, pauseScreen == nil, canUsePlannedBlocks(),
-              Calendar.current.component(.hour, from: now) < 19,
+        guard let settings, idleCoachingEnabled, settings.coachOnScreenPromptsEnabled,
+              !shouldSuppressGuardianPopups(using: settings), coachPanel == nil, pauseScreen == nil, canUsePlannedBlocks(),
+              (CoachContract.dayStartHour..<19).contains(Calendar.current.component(.hour, from: now)),
               currentPacing(now: now).tier != .goalMet else { return }
         let next = latestNextStep(now: now)
         let message = CoachComposedMessage(
@@ -6001,7 +6888,7 @@ final class TimerViewModel {
             primaryTitle: "", hookIsFact: false
         )
         coachJournal.record(.shown, "Back at…? offered.", code: .backAt, at: now)
-        presentCoachPanel(CoachPanelPresentation(kind: .question, message: message, createdAt: now, questionID: "back_at", choices: [
+        presentUserRequestedCoachPanel(CoachPanelPresentation(kind: .question, message: message, createdAt: now, questionID: "back_at", choices: [
             CoachQuestionChoice(id: "30", title: "In 30 min"),
             CoachQuestionChoice(id: "60", title: "In 1 hour"),
             CoachQuestionChoice(id: "120", title: "In 2 hours"),
@@ -6012,6 +6899,10 @@ final class TimerViewModel {
     // MARK: Day ledger (coach v8 §3.1)
 
     @ObservationIgnored private var calendarLabelsRefreshedDay: Date?
+
+    private var storesActivityHours: Bool {
+        modelContext?.container.schema.entities.contains { $0.name == "ActivityHour" } ?? false
+    }
 
     private var storesDayLedger: Bool {
         modelContext?.container.schema.entities.contains { $0.name == "DayLabel" } ?? false
@@ -6600,11 +7491,10 @@ final class TimerViewModel {
     /// Sunday 19:00 to Monday 12:00, at a breakpoint: "Your weekly review is ready."
     @discardableResult
     func evaluateWeeklyReviewInvite(now: Date = Date()) -> Bool {
-        guard let settings, settings.coachOnScreenPromptsEnabled else { return false }
+        guard let settings, allowsIdlePanel(at: now) else { return false }
         let store = WeeklyReviewStore(defaults: defaults)
         guard WeeklyReviewPolicy.isDue(now: now, lastDone: store.last?.completedAt, lastOffered: store.lastOffered),
               state == .idle, !isOvertime, coachPanel == nil, pauseScreen == nil,
-              !CoachGuardrails.isQuietHours(now, start: settings.coachQuietStartMinute, end: settings.coachQuietEndMinute),
               !shouldSuppressGuardianPopups(using: settings), systemIdleSeconds() <= CoachQuestionPolicy.maxIdleSeconds else { return false }
         store.markOffered(now)
         let message = CoachComposedMessage(
@@ -6879,7 +7769,7 @@ final class TimerViewModel {
     /// Runs once a minute. At most one question a day, at a breakpoint with someone at the desk.
     @discardableResult
     func evaluateCoachQuestion(now: Date = Date()) -> Bool {
-        guard let settings, settings.coachOnScreenPromptsEnabled, settings.coachIdleStarterEnabled,
+        guard let settings, idleCoachingEnabled, settings.coachOnScreenPromptsEnabled,
               let question = pendingCoachQuestion(now: now) else { return false }
         let store = CoachQuestionStore(defaults: defaults)
         let input = CoachQuestionPolicy.Input(
@@ -6887,7 +7777,7 @@ final class TimerViewModel {
             askedToday: store.askedToday(now: now),
             sessionActive: state != .idle || isOvertime,
             panelShowing: coachPanel != nil || pauseScreen != nil,
-            quietHours: CoachGuardrails.isQuietHours(now, start: settings.coachQuietStartMinute, end: settings.coachQuietEndMinute),
+            quietHours: coachQuietNow(now),
             screenShare: shouldSuppressGuardianPopups(using: settings),
             userIdleSeconds: systemIdleSeconds(),
             questionSnoozedUntil: nil
@@ -6913,7 +7803,13 @@ final class TimerViewModel {
 
     /// A quick question was answered: act on it now.
     func answerCoachQuestion(_ choice: CoachQuestionChoice, now: Date = Date()) {
-        guard let panel = coachPanel, panel.kind == .question else { return }
+        guard let panel = coachPanel, panel.kind == .question || panel.questionID?.hasPrefix("guard.") == true else { return }
+        if panel.questionID?.hasPrefix("guard.") == true {
+            answerCoachGuard(choice, panel: panel, now: now)
+            interventionActionTaken = true
+            hideCoachPanel()
+            return
+        }
         switch panel.questionID {
         case "window_fit":
             if let answer = CoachQuestion.WindowFitAnswer(rawValue: choice.id), let settings {
@@ -6923,9 +7819,13 @@ final class TimerViewModel {
             if let minutes = Int(choice.id) {
                 let at = now.addingTimeInterval(TimeInterval(minutes * 60))
                 if insertPlannedBlock(at: at, now: now) != nil {
+                    suppressionWindow = nil
+                    offDutyUntil = nil
+                    coachQuietUntil = at
                     coachJournal.record(.logged, "Back at \(Self.clockLabel(at)): planned.", code: .backAt, at: now)
                 }
-            } else {
+            } else if choice.id == "done" {
+                if offDutyUntil.map({ now >= $0 }) ?? true { enterDoneForToday(now: now) }
                 coachJournal.record(.declined, "Really done for today.", code: .backAt, at: now)
             }
         case "natural_length":
@@ -7015,7 +7915,7 @@ final class TimerViewModel {
     /// Runs once a minute. In the evening, once, at a breakpoint: "When are tomorrow's 2 blocks?"
     @discardableResult
     func evaluatePlanTomorrowCheckIn(now: Date = Date()) -> Bool {
-        guard let settings, canUsePlannedBlocks(), settings.coachOnScreenPromptsEnabled, settings.coachIdleStarterEnabled else { return false }
+        guard let settings, canUsePlannedBlocks(), settings.coachOnScreenPromptsEnabled, idleCoachingEnabled else { return false }
         let store = CoachPlanTomorrowStore(defaults: defaults)
         let input = CoachPlanTomorrow.Input(
             now: now,
@@ -7023,7 +7923,7 @@ final class TimerViewModel {
             plannedTomorrow: tomorrowPlans(now: now).count,
             askedToday: store.askedToday(now: now),
             sessionActive: state != .idle || isOvertime,
-            quietHours: CoachGuardrails.isQuietHours(now, start: settings.coachQuietStartMinute, end: settings.coachQuietEndMinute),
+            quietHours: coachQuietNow(now),
             screenShare: shouldSuppressGuardianPopups(using: settings),
             panelShowing: coachPanel != nil || pauseScreen != nil,
             userIdleSeconds: systemIdleSeconds(),
@@ -7077,7 +7977,7 @@ final class TimerViewModel {
             let slots = planTomorrowSlots(now: now)
             if !slots.isEmpty {
                 interventionActionTaken = false
-                presentCoachPanel(CoachPanelPresentation(
+                presentUserRequestedCoachPanel(CoachPanelPresentation(
                     kind: .planTomorrow, message: planTomorrowMessage(style: style, planned: planned),
                     attemptID: panel.attemptID, createdAt: panel.createdAt, planSlots: slots
                 ))
@@ -7145,9 +8045,8 @@ final class TimerViewModel {
     }
 
     /// "Done for today" also releases today's remaining plans.
-    private func skipRemainingPlans(now: Date) {
-        let dayEnd = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now)) ?? now
-        let remaining = plannedBlocks(from: now.addingTimeInterval(-CoachPlannedCue.lateStart), to: dayEnd).filter { $0.status == .planned }
+    private func skipRemainingPlans(now: Date, until: Date) {
+        let remaining = plannedBlocks(from: now.addingTimeInterval(-CoachPlannedCue.lateStart), to: until).filter { $0.status == .planned && $0.startAt < until }
         guard !remaining.isEmpty else { return }
         remaining.forEach { $0.status = .skipped }
         saveContext()
@@ -7425,7 +8324,7 @@ final class TimerViewModel {
         let motivation = pickMotivation(situation: rescueSituation(level: level, facts: snapshot.facts, now: now), now: now)
         let message = composeCoachMessage(trigger: .rescue(rescue), style: settings?.coachStyle ?? .challenger, snapshot: snapshot, motivation: motivation)
         log("debug: rescue panel L\(level.rawValue) '\(message.hook)' / '\(message.detail?.text ?? "")' / '\(message.primaryTitle)'")
-        presentCoachPanel(CoachPanelPresentation(
+        presentUserRequestedCoachPanel(CoachPanelPresentation(
             kind: .rescue, message: message, plan: rescue.ask.target ?? snapshot.target, createdAt: now,
             level: level, ask: rescue.ask, footerHint: hotkeyFooterHint
         ))

@@ -154,7 +154,11 @@ final class CoachV2FlowTests: XCTestCase {
         vm.evaluateIdleStarterIntervention(idleSeconds: 40 * 60, frontmostCategory: .neutral)
         XCTAssertEqual(vm.lastIdleStarterSuppressionReason, .snoozed)
 
-        vm.presentCoachPanel(CoachPanelPresentation(kind: .startNudge, message: CoachMessageComposer.neutralFallback(isInSession: false)))
+        // P1: while snoozed an unsolicited panel is held at display.
+        XCTAssertFalse(vm.presentCoachPanel(CoachPanelPresentation(kind: .startNudge, message: CoachMessageComposer.neutralFallback(isInSession: false))))
+        XCTAssertEqual(vm.lastCoachPresentationVerdict, .drop(.snoozed))
+        // Opening the earlier notification still shows its card; Done for today from there.
+        vm.presentUserRequestedCoachPanel(CoachPanelPresentation(kind: .startNudge, message: CoachMessageComposer.neutralFallback(isInSession: false)))
         vm.performCoachPanelSecondary(.doneForToday)
         XCTAssertTrue(vm.isInReleaseWindow)
         XCTAssertGreaterThan(vm.coachQuietUntil ?? .distantPast, Calendar.current.startOfDay(for: Date()))

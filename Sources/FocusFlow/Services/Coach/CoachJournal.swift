@@ -81,6 +81,15 @@ final class CoachJournal {
         case stretch = "stretch"
         case returnLadder = "return"
         case backAt = "back_at"
+        case guardInterrupt = "guard_interrupt"
+        case guardEscalate = "guard_escalate"
+        case guardAsk = "guard_ask"
+        case guardHourly = "guard_hourly"
+        case contractCommit = "contract_commit"
+        case contractGate = "contract_gate"
+        case contractRedirect = "contract_redirect"
+        case contractPseudo = "contract_pseudo"
+        case contractSensing = "contract_sensing"
         // Held back
         case control = "control"
         case dailyCap = "daily_cap"
@@ -101,6 +110,8 @@ final class CoachJournal {
         case noSurface = "no_surface"
         case busyNow = "busy_now"
         case rescueAmbient = "rescue_ambient"
+        /// P1: the presentation gate held or withdrew a panel at the moment of display.
+        case presentationGate = "presentation_gate"
         // Started
         case afterPrompt = "after_prompt"
         case onYourOwn = "on_your_own"
@@ -128,6 +139,7 @@ final class CoachJournal {
             case .noSurface: "nowhere to show"
             case .busyNow: "busy with something else"
             case .rescueAmbient: "menu-bar counter only"
+            case .presentationGate: "held at display"
             case .question: "quick question"
             default: rawValue.replacingOccurrences(of: "_", with: " ")
             }

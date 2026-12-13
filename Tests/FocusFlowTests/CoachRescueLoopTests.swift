@@ -292,9 +292,9 @@ final class CoachRescueLoopTests: XCTestCase {
         XCTAssertTrue(CoachRescueCadence.shouldDecide(level: .drifting, windowStart: windowStart, last: last, now: windowStart.addingTimeInterval(1200)))
         XCTAssertTrue(CoachRescueCadence.shouldDecide(level: .drifting, windowStart: windowStart.addingTimeInterval(7200), last: last, now: windowStart.addingTimeInterval(7300)))
 
-        XCTAssertEqual(CoachRescueCadence.candidateSurfaces(level: .drifting, panelEnabled: true, pauseScreenAllowed: true), [.silent, .panel])
-        XCTAssertEqual(CoachRescueCadence.candidateSurfaces(level: .spiral, panelEnabled: true, pauseScreenAllowed: true), [.silent, .panel, .strongWindow])
-        XCTAssertEqual(CoachRescueCadence.candidateSurfaces(level: .spiral, panelEnabled: true, pauseScreenAllowed: false), [.silent, .panel])
+        XCTAssertEqual(CoachRescueCadence.candidateSurfaces(level: .drifting, panelEnabled: true), [.silent, .panel])
+        XCTAssertEqual(CoachRescueCadence.candidateSurfaces(level: .spiral, panelEnabled: true), [.silent, .panel])
+        XCTAssertEqual(CoachRescueCadence.candidateSurfaces(level: .spiral, panelEnabled: false), [.silent])
     }
 
     func testContextKeyCarriesLevelAndSurfaceAndStillParsesLegacyKeys() {

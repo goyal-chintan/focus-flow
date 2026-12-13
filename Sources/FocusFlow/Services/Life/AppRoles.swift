@@ -176,8 +176,10 @@ struct AppRoleBook: Sendable {
                                  "com.brave.browser", "com.microsoft.edgemac", "com.operasoftware", "com.vivaldi", "app.zen-browser"]
 
     static func isBrowser(_ key: String) -> Bool {
-        let lower = key.lowercased()
-        return browserNeedles.contains { lower.hasPrefix($0) }
+        let lower = normalize(key)
+        if browserNeedles.contains(where: { lower.hasPrefix($0) }) { return true }
+        // Any other browser (Cra, Dia, Helium…): the site has the role, never the browser.
+        return !isHost(lower) && BrowserCatalog.isBrowser(lower)
     }
 
     /// "domain:youtube.com" → "youtube.com"; bundle ids stay as they are, lowercased.
@@ -193,9 +195,18 @@ struct AppRoleBook: Sendable {
 
     /// Hosts have a dot and a TLD-like ending; bundle ids start with a reverse domain ("com.").
     static func isHost(_ key: String) -> Bool {
-        let first = key.split(separator: ".").first.map(String.init) ?? ""
-        return key.contains(".") && !["com", "org", "net", "io", "us", "md", "company", "app", "dev", "co"].contains(first)
+        let parts = key.lowercased().split(separator: ".").map(String.init)
+        let first = parts.first ?? ""
+        guard key.contains("."), !["com", "org", "net", "io", "us", "md", "company", "app", "dev", "co"].contains(first) else { return false }
+        // "dk.kildahl.cra" is a bundle id (Cra), not a site: three or more labels that do not end
+        // in a web TLD. "docs.google.com" and "x.com" stay hosts.
+        if parts.count >= 3, let last = parts.last, last.count > 2, !webTLDs.contains(last) { return false }
+        return true
     }
+
+    static let webTLDs: Set<String> = ["com", "org", "net", "io", "dev", "app", "ai", "co", "me", "tv", "gg", "so", "xyz",
+                                       "info", "edu", "gov", "biz", "news", "blog", "site", "online", "tech", "page",
+                                       "live", "studio", "cloud", "design", "ly", "sh", "fm", "to", "cc", "art", "club"]
 }
 
 /// Which app is open in an own-work project's blocks that the defaults call a pull (or an office

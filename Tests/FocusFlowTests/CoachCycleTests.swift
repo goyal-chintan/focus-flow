@@ -137,7 +137,7 @@ final class CoachCycleFlowTests: XCTestCase {
         settings.coachIdleStarterEnabled = true
         context.insert(settings)
         try context.save()
-        vm = TimerViewModel()
+        vm = TimerViewModel(defaults: cleanDefaults("coachCycle"))
         vm.configureForEvidence(modelContext: context, settings: settings)
     }
 

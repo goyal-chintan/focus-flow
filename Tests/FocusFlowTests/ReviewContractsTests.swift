@@ -314,8 +314,7 @@ final class ReviewContractsTests: XCTestCase {
         XCTAssertTrue(source.contains("Text(\"Help me start\")"))
         XCTAssertTrue(source.contains("settings.antiProcrastinationEnabled = newValue"))
         XCTAssertTrue(source.contains("settings.coachIdleStarterEnabled = newValue"))
-        XCTAssertTrue(source.contains("settings.coachPauseScreenEnabled = newValue"))
-        XCTAssertTrue(source.contains("Text(\"Pause screen when I spiral in a focus window\")"))
+        XCTAssertFalse(source.contains("coachPauseScreenEnabled"))
         // The menu bar's drift time and the global shortcut live in General (structural redesign 2026-10-30).
         XCTAssertFalse(source.contains("coachShowDriftInMenuBar"))
         XCTAssertFalse(source.contains("coachGlobalHotkeyEnabled"))
@@ -332,9 +331,8 @@ final class ReviewContractsTests: XCTestCase {
                         "coachAutoOpenPopoverOnStrongPrompt"] {
             XCTAssertFalse(source.contains(removed), removed)
         }
-        // Offer, don't force: the style change only shows the row.
-        XCTAssertTrue(source.contains("Pause screen is on. Turn off for this style?"))
-        XCTAssertTrue(source.contains("bind(\\.coachStyle, onSet: styleDidChange)"))
+        XCTAssertFalse(source.contains("Pause screen is on. Turn off for this style?"))
+        XCTAssertTrue(source.contains("bind(\\.coachStyle)"))
     }
 
     func testCompanionWindowUsesProminentDetailSplitViewStyleToAvoidTahoeLayoutLoop() throws {

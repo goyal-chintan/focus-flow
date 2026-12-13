@@ -453,8 +453,6 @@ struct OnboardingDraft: Equatable {
             settings.coachMyWhyText = (settings.coachMyWhyLines + [trimmedWhy]).joined(separator: "\n")
         }
         settings.coachStyleRawValue = coachStyle.rawValue
-        // The pause screen is Challenger's; Gentle and Data start with it off (rescue-loop design §3).
-        settings.coachPauseScreenEnabled = coachStyle == .challenger
         settings.onboardingCompletedAt = now
         try? context.save()
         return top

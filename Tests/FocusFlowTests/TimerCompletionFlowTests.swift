@@ -30,7 +30,7 @@ final class TimerCompletionFlowTests: XCTestCase {
     /// CPU. Overtime now moves endedAt with the 30 s save, and leaving overtime stamps the real end.
     func testOvertimeDoesNotRewriteTheBlockEverySecondButEndsItExactly() throws {
         let container = try makeInMemoryContainer()
-        let vm = TimerViewModel()
+        let vm = TimerViewModel(defaults: cleanDefaults("overtimeDone"))
         vm.systemIdleSecondsProvider = { 0 }
         vm.coachExploreSizes = false
         vm.configure(modelContext: container.mainContext)
@@ -115,7 +115,7 @@ final class TimerCompletionFlowTests: XCTestCase {
 
     func testExplicitSkipReasonCreatesSuppressionReleaseWindow() throws {
         let container = try makeInMemoryContainer()
-        let vm = TimerViewModel()
+        let vm = TimerViewModel(defaults: cleanDefaults("skipDone"))
         vm.systemIdleSecondsProvider = { 0 } // at the desk (v4 presence gate)
         vm.coachExploreSizes = false
         vm.configure(modelContext: container.mainContext)
@@ -129,7 +129,7 @@ final class TimerCompletionFlowTests: XCTestCase {
 
     func testMarkOffDutyEntersExplicitReleaseAndClearsPrompts() throws {
         let container = try makeInMemoryContainer()
-        let vm = TimerViewModel()
+        let vm = TimerViewModel(defaults: cleanDefaults("offDuty"))
         vm.systemIdleSecondsProvider = { 0 } // at the desk (v4 presence gate)
         vm.coachExploreSizes = false
         vm.configure(modelContext: container.mainContext)
@@ -410,7 +410,7 @@ final class TimerCompletionFlowTests: XCTestCase {
 
     func testContinueAfterCompletionEndSessionRequestsPopoverClose() throws {
         let container = try makeInMemoryContainer()
-        let vm = TimerViewModel()
+        let vm = TimerViewModel(defaults: cleanDefaults("endSession"))
         vm.systemIdleSecondsProvider = { 0 } // at the desk (v4 presence gate)
         vm.coachExploreSizes = false
         vm.configure(modelContext: container.mainContext)

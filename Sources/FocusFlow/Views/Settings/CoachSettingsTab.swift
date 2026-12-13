@@ -14,9 +14,6 @@ struct CoachSettingsTab: View {
 
     @State private var saveError: String?
     @State private var isRequestingNotifications = false
-    /// Shown after a switch to Gentle or Data while the pause screen is still on.
-    @State private var showPauseScreenOffer = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var settings: AppSettings { allSettings.first ?? AppSettings() }
     private var bind: SettingsBinder {
@@ -25,6 +22,7 @@ struct CoachSettingsTab: View {
 
     var body: some View {
         Form {
+            ContractSettingsSection()
             styleSection
             startingSection
             ownWorkWindowsSection
@@ -41,7 +39,7 @@ struct CoachSettingsTab: View {
 
     private var styleSection: some View {
         Section {
-            Picker("Coaching style", selection: bind(\.coachStyle, onSet: styleDidChange)) {
+            Picker("Coaching style", selection: bind(\.coachStyle)) {
                 ForEach(CoachStyle.allCases, id: \.self) { style in
                     Text(style.displayName).tag(style)
                 }
@@ -55,51 +53,9 @@ struct CoachSettingsTab: View {
                 suggestedMinutes: timerVM.startLadderRecommendation().minutes
             )
 
-            if showPauseScreenOffer {
-                pauseScreenOfferRow
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            }
         } header: {
             Text("Style")
         }
-    }
-
-    /// Offers, never forces, to turn the pause screen off when the user picks a softer style
-    /// (the pause screen defaults off for Gentle and Data; rescue-loop design §3).
-    private var pauseScreenOfferRow: some View {
-        LabeledContent {
-            HStack(spacing: 6) {
-                Button("Keep On") {
-                    setPauseScreenOffer(visible: false)
-                }
-                Button("Turn Off") {
-                    settings.coachPauseScreenEnabled = false
-                    save()
-                    setPauseScreenOffer(visible: false)
-                }
-                .keyboardShortcut(.defaultAction)
-            }
-            .fixedSize()
-        } label: {
-            Text("Pause screen is on. Turn off for this style?")
-        }
-        .accessibilityIdentifier("settings.coach.pauseScreenOffer")
-    }
-
-    private func styleDidChange(_ style: CoachStyle) {
-        setPauseScreenOffer(visible: Self.shouldOfferPauseScreenOff(style: style, pauseScreenEnabled: settings.coachPauseScreenEnabled))
-    }
-
-    private func setPauseScreenOffer(visible: Bool) {
-        guard showPauseScreenOffer != visible else { return }
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.28)) {
-            showPauseScreenOffer = visible
-        }
-    }
-
-    /// Gentle and Data default the pause screen off, so offer to turn it off when it is on.
-    static func shouldOfferPauseScreenOff(style: CoachStyle, pauseScreenEnabled: Bool) -> Bool {
-        pauseScreenEnabled && style != .challenger
     }
 
     // MARK: Starting
@@ -116,19 +72,7 @@ struct CoachSettingsTab: View {
                 }
             )) {
                 Text("Help me start")
-                Text("Asks only when you're at your desk, and offers 5, 15 or 25 minutes.")
-            }
-
-            Toggle(isOn: Binding(
-                get: { settings.coachPauseScreenEnabled },
-                set: { newValue in
-                    settings.coachPauseScreenEnabled = newValue
-                    save()
-                    if !newValue { setPauseScreenOffer(visible: false) }
-                }
-            )) {
-                Text("Pause screen when I spiral in a focus window")
-                Text("A calm full-screen pause with one button to start a short block. Never a lock.")
+                Text("Offers short starts and small drift reminders. Never takes over your screen or redirects tabs.")
             }
 
             Toggle(isOn: Binding(
@@ -141,7 +85,7 @@ struct CoachSettingsTab: View {
         } header: {
             Text("Starting")
         } footer: {
-            Text("The coach learns when to ask and which size to offer: see How the coach is doing below. The global shortcut and the menu bar's drift time are in General.")
+            Text("Done for today pauses coaching until 05:00 local time or until you start another block. Quiet hours still apply.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -253,7 +197,7 @@ struct CoachSettingsTab: View {
             }
 
             SettingsStepperRow(
-                title: "Max prompts per day",
+                title: "Max routine prompts per day",
                 valueText: "\(min(max(settings.coachMaxPromptsPerDay, 1), CoachOwnWorkWindows.dailyCap))",
                 value: Binding(
                     get: { min(max(settings.coachMaxPromptsPerDay, 1), CoachOwnWorkWindows.dailyCap) },
@@ -284,7 +228,7 @@ struct CoachSettingsTab: View {
         } header: {
             Text("Limits")
         } footer: {
-            Text("The coach learns inside these limits. It never goes past them, and stays quiet during quiet hours.")
+            Text("Drift reminders and check-ins are separate from the routine limit. After 8 distracting minutes in 15, a small reminder can repeat every 10 minutes. Quiet hours and snoozes take priority.")
                 .foregroundStyle(.secondary)
         }
     }
