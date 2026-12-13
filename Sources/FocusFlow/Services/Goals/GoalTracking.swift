@@ -83,7 +83,8 @@ enum GoalPlainLanguage {
         default:
             break
         }
-        let open = measures.filter { $0.pace.remaining > 0 }
+        if let sentence = scheduleVerdict(measures, overdue: status == .overdue) { return sentence }
+        let open = measures.filter { $0.pace.remaining > 0 && !$0.pace.isScheduled }
         guard let focus = open.min(by: { $0.pace.delta < $1.pace.delta }) else { return "Done. Every number reached." }
         let name = focus.name
         if status == .overdue {
@@ -92,7 +93,7 @@ enum GoalPlainLanguage {
         let pace = rate(focus.pace.neededPerDay ?? 0)
         switch focus.pace.status {
         case .behind:
-            let gap = max(1, Int((-focus.pace.delta).rounded()))
+            let gap = focus.pace.behindBy
             return "Behind by \(gap) on \(name). \(pace.prefix(1).uppercased() + pace.dropFirst()) from now still finishes by \(by)."
         case .ahead:
             return "Ahead of pace. \(pace.prefix(1).uppercased() + pace.dropFirst()) on \(name) is enough to finish by \(by)."
@@ -101,8 +102,29 @@ enum GoalPlainLanguage {
         }
     }
 
+    /// Numbers that follow scheduled tasks speak for the goal: a missed task first, else today's plan.
+    /// Nil when nothing is scheduled, or when every scheduled number is on time and an unscheduled
+    /// one still needs the pace sentence.
+    private static func scheduleVerdict(_ measures: [(name: String, pace: KeyResultPace)], overdue: Bool) -> String? {
+        let scheduled = measures.filter { $0.pace.isScheduled && $0.pace.remaining > 0 }
+        guard !scheduled.isEmpty, !overdue else { return nil }
+        if let late = scheduled.filter({ $0.pace.status == .behind }).min(by: { $0.pace.delta < $1.pace.delta }) {
+            let gap = late.pace.behindBy
+            return "Behind schedule by \(gap) on \(late.name). Do the missed task\(gap == 1 ? "" : "s") first, then today's."
+        }
+        guard !measures.contains(where: { !$0.pace.isScheduled && $0.pace.remaining > 0 }) else { return nil }
+        let today = scheduled.filter { ($0.pace.scheduledToday ?? 0) > 0 }
+        guard !today.isEmpty else { return "On schedule. Nothing planned for today." }
+        return "On schedule. Today: " + today.map { "\(number($0.pace.scheduledToday ?? 0)) for \($0.name)" }.joined(separator: ", ") + "."
+    }
+
     /// The line under one measure: "2 behind · 1 a day finishes on time".
     static func measureCaption(_ pace: KeyResultPace) -> String {
+        if let today = pace.scheduledToday, pace.status != .done, pace.status != .overdue, pace.status != .notStarted {
+            let position = pace.status == .behind
+                ? "\(pace.behindBy) behind schedule" : "On schedule"
+            return today > 0 ? "\(position) · \(number(today)) planned today" : "\(position) · nothing planned today"
+        }
         switch pace.status {
         case .done: return "Reached."
         case .overdue: return "Past the deadline · \(number(pace.remaining)) to go"
@@ -132,7 +154,12 @@ struct KeyResultPace: Sendable, Equatable {
     /// Finish date at the rate so far (nil with no progress or when done).
     let projectedFinish: Date?
     let daysLeft: Double
+    /// Set when the number follows scheduled tasks (`KeyResultSchedule`): what is planned today.
+    var scheduledToday: Double? = nil
 
+    var isScheduled: Bool { scheduledToday != nil }
+    /// How far behind, as said in a sentence: at least 1 ("Behind by 1").
+    var behindBy: Int { max(1, Int((-delta).rounded())) }
     var fraction: Double { target > 0 ? min(1, done / target) : 0 }
     var expectedFraction: Double { target > 0 ? min(1, expected / target) : 0 }
     var remaining: Double { max(0, target - done) }
@@ -152,9 +179,13 @@ enum GoalPacing {
         return min(1, max(0, now.timeIntervalSince(start) / total))
     }
 
-    static func pace(target: Double, done: Double, start: Date, deadline: Date, now: Date) -> KeyResultPace {
-        let fraction = timeFraction(start: start, deadline: deadline, now: now)
-        let expected = target * fraction
+    /// With a `schedule` the expected amount is what was planned before today, not an even spread:
+    /// behind means a past day's task is still open (14 Dec 2026).
+    static func pace(target: Double, done: Double, start: Date, deadline: Date, now: Date,
+                     schedule: KeyResultSchedule? = nil, calendar: Calendar = .current) -> KeyResultPace {
+        let today = calendar.startOfDay(for: now)
+        let expected = schedule.map { min(target, $0.planned(before: today)) }
+            ?? target * timeFraction(start: start, deadline: deadline, now: now)
         let daysLeft = max(0, deadline.timeIntervalSince(now) / 86_400)
         let remaining = max(0, target - done)
         let status: GoalPaceStatus
@@ -164,6 +195,8 @@ enum GoalPacing {
             status = .overdue
         } else if now < start {
             status = .notStarted
+        } else if schedule != nil {
+            status = done >= expected + 1 ? .ahead : done >= expected ? .onTrack : .behind
         } else if done >= max(expected * aheadMargin, expected + 1) {
             status = .ahead
         } else if done >= expected * onTrackTolerance || expected - done < 0.5 {
@@ -180,7 +213,8 @@ enum GoalPacing {
         let needed: Double? = (status == .done || status == .overdue) ? nil : remaining / max(daysLeft, 1.0 / 24)
         return KeyResultPace(
             target: target, done: done, expected: expected, status: status,
-            neededPerDay: needed, projectedFinish: projected, daysLeft: daysLeft
+            neededPerDay: needed, projectedFinish: projected, daysLeft: daysLeft,
+            scheduledToday: schedule?.planned(on: today)
         )
     }
 
@@ -202,10 +236,19 @@ enum GoalPacing {
     }
 
     /// A goal's progress is the mean of its key results; its status compares that with the time elapsed.
-    static func summary(keyResults: [(target: Double, done: Double)], start: Date, deadline: Date, now: Date) -> GoalSummary {
-        let paces = keyResults.map { pace(target: $0.target, done: $0.done, start: start, deadline: deadline, now: now) }
+    /// `schedules[i]` (when given) makes key result `i` follow its scheduled tasks; a goal with any
+    /// scheduled number is behind only when one of its numbers is.
+    static func summary(keyResults: [(target: Double, done: Double)], start: Date, deadline: Date, now: Date,
+                        schedules: [KeyResultSchedule?] = []) -> GoalSummary {
+        let paces = keyResults.enumerated().map { index, kr in
+            pace(target: kr.target, done: kr.done, start: start, deadline: deadline, now: now,
+                 schedule: index < schedules.count ? schedules[index] : nil)
+        }
         let fraction = paces.isEmpty ? 0 : paces.map(\.fraction).reduce(0, +) / Double(paces.count)
-        let expectedFraction = timeFraction(start: start, deadline: deadline, now: now)
+        let scheduled = paces.contains(where: \.isScheduled)
+        let expectedFraction = scheduled
+            ? paces.map(\.expectedFraction).reduce(0, +) / Double(paces.count)
+            : timeFraction(start: start, deadline: deadline, now: now)
         let daysLeft = max(0, deadline.timeIntervalSince(now) / 86_400)
         let status: GoalPaceStatus
         if !paces.isEmpty && paces.allSatisfy({ $0.status == .done }) {
@@ -216,6 +259,8 @@ enum GoalPacing {
             status = .notStarted
         } else if paces.isEmpty {
             status = .onTrack
+        } else if scheduled {
+            status = paces.contains { $0.status == .behind } ? .behind : .onTrack
         } else if fraction >= expectedFraction * aheadMargin && fraction > expectedFraction + 0.02 {
             status = .ahead
         } else if fraction >= expectedFraction * onTrackTolerance {
@@ -427,6 +472,28 @@ struct DriftReport: Sendable, Equatable {
     }
 }
 
+// MARK: - Scheduled tasks (14 Dec 2026)
+
+/// What a number's scheduled tasks plan, day by day. A goal set up as named tasks per day
+/// ("SQL c01" on Monday, "SQL c02" on Tuesday) is paced by them: today's aim is today's tasks,
+/// and behind means an earlier day's task is still open. Built only when the number has a task
+/// today or later (`GoalDataBuilder.schedules`), so old one-off tasks never switch a number over.
+struct KeyResultSchedule: Sendable, Equatable {
+    /// Start of day → amount planned that day.
+    let byDay: [Date: Double]
+
+    init?(tasks: [(day: Date, amount: Double)], today: Date, calendar: Calendar = .current) {
+        var byDay: [Date: Double] = [:]
+        for task in tasks { byDay[calendar.startOfDay(for: task.day), default: 0] += task.amount }
+        let start = calendar.startOfDay(for: today)
+        guard byDay.keys.contains(where: { $0 >= start }) else { return nil }
+        self.byDay = byDay
+    }
+
+    func planned(before day: Date) -> Double { byDay.reduce(0) { $1.key < day ? $0 + $1.value : $0 } }
+    func planned(on day: Date) -> Double { byDay[day] ?? 0 }
+}
+
 // MARK: - Today's levers (§3.5)
 
 /// Up to three concrete actions for today, from the key results furthest behind pace.
@@ -506,6 +573,8 @@ enum DailyLevers {
         var isBossFight: Bool = false
         /// Own work and your ★ #1 project come before other projects' goals (`GoalDataBuilder`).
         var priorityBoost: Double = 0
+        /// Scheduled tasks for this number: they set today's aim instead of the even pace.
+        var schedule: KeyResultSchedule? = nil
     }
 
     static let maxLevers = 3
@@ -515,6 +584,10 @@ enum DailyLevers {
     /// not for clock noise: 3.0000001 a day is 3. 0 when the result is done, not started or a one-off.
     static func todayAim(_ input: KeyResultInput, now: Date, calendar: Calendar = .current) -> Int {
         guard input.target > 1 else { return 0 }
+        if let schedule = input.schedule {
+            guard input.done < input.target, now >= input.start else { return 0 }
+            return Int(schedule.planned(on: calendar.startOfDay(for: now)).rounded())
+        }
         let dayStart = max(calendar.startOfDay(for: now), input.start)
         let pace = GoalPacing.pace(target: input.target, done: input.done - input.doneToday, start: input.start, deadline: input.deadline, now: dayStart)
         guard pace.status != .done, now >= input.start else { return 0 }
@@ -530,7 +603,8 @@ enum DailyLevers {
 
     static func levers(_ inputs: [KeyResultInput], now: Date) -> [DailyLever] {
         inputs.compactMap { input -> DailyLever? in
-            let pace = GoalPacing.pace(target: input.target, done: input.done, start: input.start, deadline: input.deadline, now: now)
+            let pace = GoalPacing.pace(target: input.target, done: input.done, start: input.start, deadline: input.deadline,
+                                       now: now, schedule: input.schedule)
             guard pace.status != .done, pace.status != .notStarted else { return nil }
             // A result of 1 is a one-off step: it belongs in tasks, never a daily ask.
             guard input.target > 1 else { return nil }
