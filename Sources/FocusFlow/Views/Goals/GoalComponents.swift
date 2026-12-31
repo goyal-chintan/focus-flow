@@ -157,7 +157,7 @@ struct GoalCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint(showNumbers ? "Hide the totals" : "Show each total and its history")
+            .accessibilityHint(showNumbers ? "Hide the totals" : "Show each total, the goal's tasks with a search, and the history")
             if showNumbers {
                 VStack(spacing: 14) {
                     ForEach(Array(zip(results, summary.keyResults)), id: \.0.id) { pair in
@@ -165,6 +165,8 @@ struct GoalCard: View {
                     }
                 }
                 .transition(.opacity)
+                GoalTasksSearchSection(goal: goal)
+                    .transition(.opacity)
                 HStack(alignment: .top) {
                     chartToggle(summary)
                     if let onPickReminders {
@@ -179,10 +181,11 @@ struct GoalCard: View {
         }
     }
 
-    /// "Total 28 of 40 · history", or "Totals and history" for several numbers.
+    /// "Total 28 of 40 · tasks & history", or "Totals, tasks and history" for several numbers.
+    /// The disclosure also holds the goal's task list and its search.
     static func totalsLabel(_ results: [GoalKeyResult], summary: GoalPacing.GoalSummary) -> String {
-        guard results.count == 1, let pace = summary.keyResults.first else { return "Totals and history" }
-        return "Total \(KeyResultRow.number(pace.done)) of \(KeyResultRow.number(pace.target)) · history"
+        guard results.count == 1, let pace = summary.keyResults.first else { return "Totals, tasks and history" }
+        return "Total \(KeyResultRow.number(pace.done)) of \(KeyResultRow.number(pace.target)) · tasks & history"
     }
 
     /// The whole row opens and closes the chart, not only its chevron.

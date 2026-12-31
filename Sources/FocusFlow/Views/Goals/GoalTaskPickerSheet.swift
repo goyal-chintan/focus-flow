@@ -22,10 +22,13 @@ struct GoalTaskPickerSheet: View {
     @State private var raiseTarget = true
     @State private var picked: Set<UUID> = []
     @State private var didSetDefaults = false
+    /// Narrows the list; picks made before or while searching are kept.
+    @State private var searchText: String
 
-    init(projectID: UUID, goalID: UUID? = nil, now: Date = Date()) {
+    init(projectID: UUID, goalID: UUID? = nil, now: Date = Date(), initialSearch: String = "") {
         self.projectID = projectID
         self.goalID = goalID
+        _searchText = State(initialValue: initialSearch)
         let start = Calendar.current.startOfDay(for: now)
         _tasks = Query(filter: #Predicate<DailyTask> { $0.day >= start && $0.projectID == projectID && !$0.isDone },
                        sort: [SortDescriptor(\DailyTask.day), SortDescriptor(\DailyTask.order)])
@@ -35,11 +38,15 @@ struct GoalTaskPickerSheet: View {
     private var projectGoals: [ProjectGoal] { goals.filter { $0.projectID == projectID && $0.status == .active } }
     private var goal: ProjectGoal? { projectGoals.first { $0.id == chosenGoalID } }
     private var numbers: [GoalKeyResult] { goal?.sortedKeyResults.filter { $0.kind == .count } ?? [] }
-    private var todays: [DailyTask] { tasks.filter { Calendar.current.isDateInToday($0.day) } }
-    private var later: [DailyTask] { tasks.filter { !Calendar.current.isDateInToday($0.day) } }
+    /// The tasks the search lets through (all of them with an empty search).
+    private var shown: [DailyTask] { GoalTaskSearch.filter(tasks, query: searchText, title: \.title) }
+    private var isSearching: Bool { !GoalTaskSearch.terms(searchText).isEmpty }
+    private var todays: [DailyTask] { shown.filter { Calendar.current.isDateInToday($0.day) } }
+    private var later: [DailyTask] { shown.filter { !Calendar.current.isDateInToday($0.day) } }
     /// Already counting toward the chosen number: shown ticked, not picked again.
     private func counts(_ task: DailyTask) -> Bool { chosenResultID != nil && task.keyResultID == chosenResultID }
-    private var pickable: [DailyTask] { tasks.filter { !counts($0) } }
+    /// Select All selects what is in view, so a search then Select All picks just the matches.
+    private var pickable: [DailyTask] { shown.filter { !counts($0) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -135,10 +142,20 @@ struct GoalTaskPickerSheet: View {
                         detail: "Link a Reminders list on the project's page and its reminders appear here."
                     )
                 } else {
+                    GoalTaskSearchField(text: $searchText, prompt: "Search \(tasks.count) tasks and reminders")
                     HStack {
-                        Text("\(picked.count) picked").ffText(.callout).monospacedDigit()
+                        Text(isSearching ? "\(picked.count) picked · \(shown.count) of \(tasks.count) match" : "\(picked.count) picked")
+                            .ffText(.callout)
+                            .monospacedDigit()
                         Spacer()
-                        selectAllButton(pickable, label: "Select All")
+                        selectAllButton(pickable, label: isSearching ? "Select Matches" : "Select All")
+                    }
+                    if shown.isEmpty {
+                        FFEmptyState(
+                            systemImage: "magnifyingglass",
+                            message: "No task matches “\(searchText.trimmingCharacters(in: .whitespaces))”",
+                            detail: "Every word you type must be in the title. Try fewer words."
+                        )
                     }
                     group("Today", todays)
                     group("Later", later)

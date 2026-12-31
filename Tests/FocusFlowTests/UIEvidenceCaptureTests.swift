@@ -511,6 +511,49 @@ final class UIEvidenceCaptureTests: XCTestCase {
         }
     }
 
+    /// Tasks in a goal with their search (1 Jan 2027): the list, a search that narrows it, and the
+    /// reminders picker with a search.
+    func testCaptureGoalTaskSearch() throws {
+        guard let override = ProcessInfo.processInfo.environment["FOCUSFLOW_CAPTURE_OUTPUT_DIR"], !override.isEmpty else {
+            throw XCTSkip("Set FOCUSFLOW_CAPTURE_OUTPUT_DIR to capture")
+        }
+        let outputRoot = URL(fileURLWithPath: override, isDirectory: true).appendingPathComponent("goal_task_search", isDirectory: true)
+        for appearance in ReviewArtifactAppearance.allCases {
+            let directory = outputRoot.appendingPathComponent(appearance.rawValue, isDirectory: true)
+            try makeDirectory(directory)
+            let fixture = try makeFixture()
+            let (learning, _, _) = try seedPriorityWeek(in: fixture.context)
+            let goal = try XCTUnwrap(try fixture.context.fetch(FetchDescriptor<ProjectGoal>()).first { $0.projectID == learning.id })
+            let results = goal.sortedKeyResults
+            let today = Calendar.current.startOfDay(for: Date())
+            let titles = ["Two Sum (arrays)", "SQL window functions: RANK vs DENSE_RANK", "LRU cache design",
+                          "SQL joins drill", "Merge intervals", "Ask Priya for a referral", "Apply: Databricks data engineer"]
+            for (index, title) in titles.enumerated() {
+                let task = DailyTask(title: title, day: Calendar.current.date(byAdding: .day, value: index - 2, to: today)!,
+                                     order: index, projectID: learning.id, keyResultID: results[index % results.count].id)
+                if index < 2 { task.isDone = true; task.doneAt = task.day }
+                fixture.context.insert(task)
+            }
+            try fixture.context.save()
+
+            for (name, query) in [("goal_tasks", ""), ("goal_tasks_search_sql", "sql")] {
+                let view = GoalTasksSearchSection(goal: goal, initialQuery: query)
+                    .padding(24)
+                    .environment(fixture.vm).modelContainer(fixture.container).environment(\.modelContext, fixture.context)
+                    .frame(width: 640).background(FFPalette.windowBackground)
+                    .preferredColorScheme(appearance == .dark ? .dark : .light)
+                try writePNG(try trimmedBottomPadding(try render(view, appearance: appearance, size: CGSize(width: 640, height: 520))),
+                             to: directory.appendingPathComponent("\(name).png"))
+            }
+            let picker = GoalTaskPickerSheet(projectID: learning.id, goalID: goal.id, initialSearch: "sql")
+                .environment(fixture.vm).modelContainer(fixture.container).environment(\.modelContext, fixture.context)
+                .background(FFPalette.windowBackground)
+                .preferredColorScheme(appearance == .dark ? .dark : .light)
+            try writePNG(try render(picker, appearance: appearance, size: CGSize(width: 600, height: 640)),
+                         to: directory.appendingPathComponent("picker_search_sql.png"))
+        }
+    }
+
     func testCapturePrioritiesAndGoalsInBothAppearances() throws {
         guard let override = ProcessInfo.processInfo.environment["FOCUSFLOW_CAPTURE_OUTPUT_DIR"], !override.isEmpty else {
             throw XCTSkip("Set FOCUSFLOW_CAPTURE_OUTPUT_DIR to capture")
