@@ -73,6 +73,44 @@ enum DailyTaskPlanner {
             .filter { $0.reminderID.map { !remindersToday.contains($0) } ?? true }
     }
 
+    /// Open copies that a later copy replaced (1 Jan 2027). Carry-over and the Reminders import
+    /// copy an unfinished task forward and leave the old copy open, so a list across days would
+    /// show it twice and ticking the old copy would log progress while the new one stays open.
+    /// Superseded: an open task some other task was carried from, or an older open copy of the
+    /// same reminder. Done copies are never superseded: they are progress that was logged.
+    static func supersededOpenIDs(_ all: [DailyTask]) -> Set<UUID> {
+        let carriedFrom = Set(all.compactMap(\.carriedFromID))
+        var ids = Set(all.filter { !$0.isDone && carriedFrom.contains($0.id) }.map(\.id))
+        let openReminderCopies = all.filter { !$0.isDone && $0.reminderID != nil && !ids.contains($0.id) }
+        for (_, copies) in Dictionary(grouping: openReminderCopies, by: { $0.reminderID ?? "" }) where copies.count > 1 {
+            let latest = copies.max { ($0.day, $0.createdAt) < ($1.day, $1.createdAt) }
+            ids.formUnion(copies.filter { $0.id != latest?.id }.map(\.id))
+        }
+        return ids
+    }
+
+    /// One planned item per carry-over chain, on the chain's first day (1 Jan 2027). A task
+    /// carried from Monday to Tuesday to Wednesday was planned once, on Monday: counting every
+    /// copy planned it three times and left its goal "behind schedule" for good after Wednesday's
+    /// copy was done. Chains follow `carriedFromID` within `all`; amount is the latest copy's.
+    static func plannedOnce(_ all: [DailyTask]) -> [(day: Date, amount: Double)] {
+        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func root(_ task: DailyTask) -> DailyTask {
+            var current = task
+            var seen: Set<UUID> = [task.id]
+            while let parentID = current.carriedFromID, let parent = byID[parentID], seen.insert(parentID).inserted {
+                current = parent
+            }
+            return current
+        }
+        let chains = Dictionary(grouping: all) { root($0).id }
+        return chains.compactMap { rootID, copies in
+            guard let first = byID[rootID],
+                  let latest = copies.max(by: { ($0.day, $0.createdAt) < ($1.day, $1.createdAt) }) else { return nil }
+            return (day: first.day, amount: latest.progressAmount)
+        }
+    }
+
     /// Planned against done for each of the `days` days ending today (oldest first).
     static func history(_ all: [DailyTask], endingOn today: Date, days: Int = 7, calendar: Calendar = .current) -> [DailyTaskDay] {
         let end = calendar.startOfDay(for: today)

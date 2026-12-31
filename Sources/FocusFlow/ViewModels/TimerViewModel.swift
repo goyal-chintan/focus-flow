@@ -4307,8 +4307,11 @@ final class TimerViewModel {
     func undoDailyTaskReceipt(now: Date = Date()) {
         guard let receipt = dailyTaskReceipt else { return }
         dailyTaskReceipt = nil
-        guard let task = recentDailyTasks(days: 1, now: now).first(where: { $0.id == receipt.taskID })
-            ?? recentDailyTasks(days: 8, now: now).first(where: { $0.id == receipt.taskID }) else { return }
+        // By id, whatever its day: Goals lists a goal's tasks from any day (1 Jan 2027).
+        let taskID = receipt.taskID
+        var byID = FetchDescriptor<DailyTask>(predicate: #Predicate { $0.id == taskID })
+        byID.fetchLimit = 1
+        guard let task = (try? modelContext?.fetch(byID))?.first else { return }
         switch receipt.undo {
         case .reopen: setDailyTask(task, done: false, now: now, receipt: false)
         case .markDone: setDailyTask(task, done: true, now: now, receipt: false)

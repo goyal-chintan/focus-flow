@@ -482,11 +482,14 @@ struct KeyResultSchedule: Sendable, Equatable {
     /// Start of day → amount planned that day.
     let byDay: [Date: Double]
 
-    init?(tasks: [(day: Date, amount: Double)], today: Date, calendar: Calendar = .current) {
+    /// `hasUpcoming`: whether the number has a task today or later; nil reads it from `tasks`.
+    /// (Carried-over copies are planned on their first day, so a number whose only upcoming task
+    /// is a carried copy passes `true` and keeps its schedule.)
+    init?(tasks: [(day: Date, amount: Double)], today: Date, hasUpcoming: Bool? = nil, calendar: Calendar = .current) {
         var byDay: [Date: Double] = [:]
         for task in tasks { byDay[calendar.startOfDay(for: task.day), default: 0] += task.amount }
         let start = calendar.startOfDay(for: today)
-        guard byDay.keys.contains(where: { $0 >= start }) else { return nil }
+        guard hasUpcoming ?? byDay.keys.contains(where: { $0 >= start }) else { return nil }
         self.byDay = byDay
     }
 

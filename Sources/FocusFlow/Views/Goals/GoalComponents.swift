@@ -91,6 +91,8 @@ struct GoalCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showNumbers = false
     @State private var showChart = false
+    /// Bumped by the header's search button; the task list focuses its search field.
+    @State private var searchFocusRequest = 0
 
     var body: some View {
         let summary = GoalDataBuilder.summary(goal, now: now)
@@ -165,7 +167,7 @@ struct GoalCard: View {
                     }
                 }
                 .transition(.opacity)
-                GoalTasksSearchSection(goal: goal)
+                GoalTasksSearchSection(goal: goal, focusRequest: searchFocusRequest)
                     .transition(.opacity)
                 HStack(alignment: .top) {
                     chartToggle(summary)
@@ -240,6 +242,22 @@ struct GoalCard: View {
                 Text(subtitle(summary)).ffText(.caption).lineLimit(1)
             }
             Spacer(minLength: FFSpace.s)
+            if !goal.keyResults.isEmpty {
+                // Find a task in this goal (1 Jan 2027): opens the list and focuses its search.
+                Button {
+                    withAnimation(FFAnimation.gated(FFAnimation.control, reduceMotion: reduceMotion)) { showNumbers = true }
+                    searchFocusRequest += 1
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Find a task in this goal")
+                .accessibilityLabel("Find a task in \(goal.title)")
+            }
             if let onEdit {
                 Button("Edit", action: onEdit)
                     .buttonStyle(.bordered)

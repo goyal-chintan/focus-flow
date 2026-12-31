@@ -137,7 +137,10 @@ enum GoalDataBuilder {
         let byResult = Dictionary(grouping: linked) { $0.keyResultID }
         return byResult.reduce(into: [:]) { plans, entry in
             guard let id = entry.key, ids.contains(id) else { return }
-            plans[id] = KeyResultSchedule(tasks: entry.value.map { ($0.day, $0.progressAmount) }, today: now, calendar: calendar)
+            // A carried-over task is planned once, on its first day (DailyTaskPlanner.plannedOnce).
+            let today = calendar.startOfDay(for: now)
+            plans[id] = KeyResultSchedule(tasks: DailyTaskPlanner.plannedOnce(entry.value), today: now,
+                                          hasUpcoming: entry.value.contains { $0.day >= today }, calendar: calendar)
         }
     }
 

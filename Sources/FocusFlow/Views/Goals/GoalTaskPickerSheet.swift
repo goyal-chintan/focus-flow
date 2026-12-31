@@ -47,6 +47,16 @@ struct GoalTaskPickerSheet: View {
     private func counts(_ task: DailyTask) -> Bool { chosenResultID != nil && task.keyResultID == chosenResultID }
     /// Select All selects what is in view, so a search then Select All picks just the matches.
     private var pickable: [DailyTask] { shown.filter { !counts($0) } }
+    /// Picked earlier but outside the current search: still added, so the line says so.
+    private var hiddenPicked: Int { picked.subtracting(shown.map(\.id)).count }
+
+    /// "3 picked", "3 picked · 2 of 40 match", "3 picked (1 hidden by search) · 2 of 40 match".
+    static func pickedLine(picked: Int, hiddenPicked: Int, matches: Int?, total: Int) -> String {
+        var line = "\(picked) picked"
+        if matches != nil, hiddenPicked > 0 { line += " (\(hiddenPicked) hidden by search)" }
+        if let matches { line += " · \(matches) of \(total) match" }
+        return line
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -142,9 +152,11 @@ struct GoalTaskPickerSheet: View {
                         detail: "Link a Reminders list on the project's page and its reminders appear here."
                     )
                 } else {
-                    GoalTaskSearchField(text: $searchText, prompt: "Search \(tasks.count) tasks and reminders")
+                    GoalTaskSearchField(text: $searchText, prompt: "Search \(tasks.count) tasks and reminders",
+                                        identifier: "goals.pickerSearch")
                     HStack {
-                        Text(isSearching ? "\(picked.count) picked · \(shown.count) of \(tasks.count) match" : "\(picked.count) picked")
+                        Text(Self.pickedLine(picked: picked.count, hiddenPicked: hiddenPicked,
+                                             matches: isSearching ? shown.count : nil, total: tasks.count))
                             .ffText(.callout)
                             .monospacedDigit()
                         Spacer()
