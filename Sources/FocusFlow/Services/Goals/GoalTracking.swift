@@ -479,22 +479,31 @@ struct DriftReport: Sendable, Equatable {
 /// and behind means an earlier day's task is still open. Built only when the number has a task
 /// today or later (`GoalDataBuilder.schedules`), so old one-off tasks never switch a number over.
 struct KeyResultSchedule: Sendable, Equatable {
-    /// Start of day → amount planned that day.
+    /// Start of day → amount planned that day, for "behind" (`planned(before:)`).
     let byDay: [Date: Double]
+    /// Start of day → amount on that day's list, for the day's aim (`planned(on:)`).
+    let onDay: [Date: Double]
 
-    /// `hasUpcoming`: whether the number has a task today or later; nil reads it from `tasks`.
-    /// (Carried-over copies are planned on their first day, so a number whose only upcoming task
-    /// is a carried copy passes `true` and keeps its schedule.)
-    init?(tasks: [(day: Date, amount: Double)], today: Date, hasUpcoming: Bool? = nil, calendar: Calendar = .current) {
-        var byDay: [Date: Double] = [:]
-        for task in tasks { byDay[calendar.startOfDay(for: task.day), default: 0] += task.amount }
+    /// `tasks` say what was planned when, for behind; `dayTasks` (nil: the same) say what is on
+    /// each day's list, for the day's aim. They differ for carry-over (1 Jan 2027): a task carried
+    /// Mon → Tue → Wed was planned once, on Monday (`DailyTaskPlanner.plannedOnce`), yet it is on
+    /// Wednesday's list, so Wednesday aims at it and ticking it there clears Monday's "behind".
+    /// Built only when some task is on today's list or later.
+    init?(tasks: [(day: Date, amount: Double)], dayTasks: [(day: Date, amount: Double)]? = nil, today: Date,
+          calendar: Calendar = .current) {
+        func sum(_ items: [(day: Date, amount: Double)]) -> [Date: Double] {
+            items.reduce(into: [:]) { $0[calendar.startOfDay(for: $1.day), default: 0] += $1.amount }
+        }
+        let byDay = sum(tasks)
+        let onDay = dayTasks.map(sum) ?? byDay
         let start = calendar.startOfDay(for: today)
-        guard hasUpcoming ?? byDay.keys.contains(where: { $0 >= start }) else { return nil }
+        guard onDay.keys.contains(where: { $0 >= start }) else { return nil }
         self.byDay = byDay
+        self.onDay = onDay
     }
 
     func planned(before day: Date) -> Double { byDay.reduce(0) { $1.key < day ? $0 + $1.value : $0 } }
-    func planned(on day: Date) -> Double { byDay[day] ?? 0 }
+    func planned(on day: Date) -> Double { onDay[day] ?? 0 }
 }
 
 // MARK: - Today's levers (§3.5)

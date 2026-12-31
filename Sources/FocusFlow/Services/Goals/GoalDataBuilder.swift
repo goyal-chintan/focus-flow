@@ -138,9 +138,12 @@ enum GoalDataBuilder {
         return byResult.reduce(into: [:]) { plans, entry in
             guard let id = entry.key, ids.contains(id) else { return }
             // A carried-over task is planned once, on its first day (DailyTaskPlanner.plannedOnce).
-            let today = calendar.startOfDay(for: now)
-            plans[id] = KeyResultSchedule(tasks: DailyTaskPlanner.plannedOnce(entry.value), today: now,
-                                          hasUpcoming: entry.value.contains { $0.day >= today }, calendar: calendar)
+            // The day's aim counts what is on each day's list, but not a copy that a later one
+            // replaced (`supersededOpenIDs`).
+            let superseded = DailyTaskPlanner.supersededOpenIDs(entry.value)
+            let lists = entry.value.filter { !superseded.contains($0.id) }.map { (day: $0.day, amount: $0.progressAmount) }
+            plans[id] = KeyResultSchedule(tasks: DailyTaskPlanner.plannedOnce(entry.value), dayTasks: lists,
+                                          today: now, calendar: calendar)
         }
     }
 

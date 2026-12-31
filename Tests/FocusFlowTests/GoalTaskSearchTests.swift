@@ -102,30 +102,57 @@ final class GoalTaskSearchTests: XCTestCase {
         XCTAssertEqual(planned.map(\.amount), [1, 1])
     }
 
-    func testAGoalWhoseTaskWasCarriedTwiceIsOnScheduleOnceTodaysCopyIsDone() throws {
+    /// A task that slipped `carriedDays` days and sits on today's list: behind by 1, today aims at
+    /// it (count row and lever), ticking it puts the goal on schedule, and tomorrow it stays there.
+    private func assertCarriedTaskPacing(carriedDays: Int, file: StaticString = #filePath, line: UInt = #line) throws {
         let (vm, context) = try makeVM()
         let goal = ProjectGoal(title: "Interview-ready", projectID: nil, startDate: day(-5), deadline: day(20))
         let result = GoalKeyResult(title: "LeetCode", kind: .count, target: 10)
         context.insert(goal)
         context.insert(result)
         goal.keyResults = [result]
-        let monday = task("Two Sum", -2, result: result.id)
-        let tuesday = task("Two Sum", -1, result: result.id, from: monday)
-        let wednesday = task("Two Sum", 0, result: result.id, from: tuesday)
-        [monday, tuesday, wednesday].forEach(context.insert)
+        var copy = task("Two Sum", -carriedDays, result: result.id)
+        context.insert(copy)
+        for n in stride(from: -carriedDays + 1, through: 0, by: 1) {
+            let next = task("Two Sum", n, result: result.id, from: copy)
+            context.insert(next)
+            copy = next
+        }
+        let todaysCopy = copy
         try context.save()
+        let now = today.addingTimeInterval(10 * 3600)
+        func pace(at time: Date) throws -> KeyResultPace {
+            GoalPacing.pace(target: 10, done: result.done, start: goal.startDate, deadline: goal.deadline, now: time,
+                            schedule: GoalDataBuilder.schedules([goal], now: time)[result.id])
+        }
 
-        let before = try XCTUnwrap(GoalDataBuilder.schedules([goal], now: Date())[result.id])
-        XCTAssertEqual(before.planned(before: today), 1, "planned once, not once per copy")
-        vm.setDailyTask(wednesday, done: true, now: Date())
-        let pace = GoalPacing.pace(target: 10, done: result.done, start: goal.startDate, deadline: goal.deadline, now: Date(),
-                                   schedule: GoalDataBuilder.schedules([goal], now: Date())[result.id])
-        XCTAssertEqual(pace.status, .onTrack, "the stale copies no longer keep it behind for good")
+        let schedule = try XCTUnwrap(GoalDataBuilder.schedules([goal], now: now)[result.id], file: file, line: line)
+        XCTAssertEqual(schedule.planned(before: today), 1, "planned once, not once per copy", file: file, line: line)
+        XCTAssertEqual(GoalDataBuilder.todayCounts(goal, now: now)[result.id]?.aim, 1, "today aims at the carried copy", file: file, line: line)
+        XCTAssertTrue(GoalDataBuilder.levers([goal], now: now).contains { $0.id == result.id }, "and offers its lever", file: file, line: line)
+        XCTAssertEqual(GoalPlainLanguage.measureCaption(try pace(at: now)), "1 behind schedule · 1 planned today", file: file, line: line)
+
+        vm.setDailyTask(todaysCopy, done: true, now: now)
+        XCTAssertEqual(try pace(at: now).status, .onTrack, "ticking today's copy clears it", file: file, line: line)
+        XCTAssertEqual(GoalDataBuilder.todayCounts(goal, now: now)[result.id], TodayCount(done: 1, aim: 1), file: file, line: line)
+
+        let tomorrow = now.addingTimeInterval(86_400)
+        let next = task("LRU cache", 1, result: result.id)   // keeps the number scheduled tomorrow
+        context.insert(next)
+        try context.save()
+        XCTAssertNotEqual(try pace(at: tomorrow).status, .behind, "and it isn't behind again the next day", file: file, line: line)
     }
 
-    func testOnlyACarriedCopyUpcomingStillKeepsTheSchedule() {
-        XCTAssertNotNil(KeyResultSchedule(tasks: [(day: day(-2), amount: 1)], today: Date(), hasUpcoming: true))
-        XCTAssertNil(KeyResultSchedule(tasks: [(day: day(-2), amount: 1)], today: Date()))
+    func testATaskCarriedOneDayPacesLikeBefore() throws { try assertCarriedTaskPacing(carriedDays: 1) }
+
+    func testATaskCarriedTwiceIsBehindOnceAndClearsWithTodaysCopy() throws { try assertCarriedTaskPacing(carriedDays: 2) }
+
+    func testTheDaysAimFollowsTheDaysListWhileBehindFollowsTheFirstDay() throws {
+        let schedule = try XCTUnwrap(KeyResultSchedule(tasks: [(day: day(-2), amount: 1)],
+                                                       dayTasks: [(day: day(0), amount: 1)], today: Date()))
+        XCTAssertEqual(schedule.planned(before: today), 1)
+        XCTAssertEqual(schedule.planned(on: today), 1)
+        XCTAssertNil(KeyResultSchedule(tasks: [(day: day(-2), amount: 1)], today: Date()), "nothing on today's list or later")
     }
 
     // MARK: Ticking from a goal's list: one entry, undoable, however old
