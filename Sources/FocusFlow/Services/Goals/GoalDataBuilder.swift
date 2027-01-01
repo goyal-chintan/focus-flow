@@ -116,15 +116,41 @@ enum GoalDataBuilder {
     }
 
     static func summary(_ goal: ProjectGoal, now: Date) -> GoalPacing.GoalSummary {
-        GoalPacing.summary(
-            keyResults: goal.sortedKeyResults.map { ($0.target, $0.done) },
-            start: goal.startDate, deadline: goal.deadline, now: now
+        let results = goal.sortedKeyResults
+        let plans = schedules([goal], now: now)
+        return GoalPacing.summary(
+            keyResults: results.map { ($0.target, $0.done) },
+            start: goal.startDate, deadline: goal.deadline, now: now,
+            schedules: results.map { plans[$0.id] }
         )
+    }
+
+    /// Each counted number's scheduled tasks (`KeyResultSchedule`), by key result; only numbers
+    /// with a task today or later have one.
+    static func schedules(_ goals: [ProjectGoal], now: Date, calendar: Calendar = .current) -> [UUID: KeyResultSchedule] {
+        let ids = Set(goals.flatMap { $0.keyResults.filter { $0.kind == .count }.map(\.id) })
+        guard !ids.isEmpty, let context = goals.first?.modelContext,
+              let earliest = goals.map({ calendar.startOfDay(for: $0.startDate) }).min() else { return [:] }
+        // Only tasks from the earliest goal start on can be part of a goal's plan.
+        let linked = (try? context.fetch(FetchDescriptor<DailyTask>(
+            predicate: #Predicate { $0.keyResultID != nil && $0.day >= earliest }))) ?? []
+        let byResult = Dictionary(grouping: linked) { $0.keyResultID }
+        return byResult.reduce(into: [:]) { plans, entry in
+            guard let id = entry.key, ids.contains(id) else { return }
+            // A carried-over task is planned once, on its first day (DailyTaskPlanner.plannedOnce).
+            // The day's aim counts what is on each day's list, but not a copy that a later one
+            // replaced (`supersededOpenIDs`).
+            let superseded = DailyTaskPlanner.supersededOpenIDs(entry.value)
+            let lists = entry.value.filter { !superseded.contains($0.id) }.map { (day: $0.day, amount: $0.progressAmount) }
+            plans[id] = KeyResultSchedule(tasks: DailyTaskPlanner.plannedOnce(entry.value), dayTasks: lists,
+                                          today: now, calendar: calendar)
+        }
     }
 
     static func leverInputs(_ goals: [ProjectGoal], now: Date, calendar: Calendar = .current) -> [DailyLevers.KeyResultInput] {
         let today = calendar.startOfDay(for: now)
         let projects = (try? goals.first?.modelContext?.fetch(FetchDescriptor<Project>())) ?? []
+        let plans = schedules(goals, now: now, calendar: calendar)
         return goals.filter { $0.status == .active }.flatMap { goal in
             let boost = priorityBoost(projects.first { $0.id == goal.projectID })
             return goal.sortedKeyResults.filter { $0.kind == .count }.map { kr in
@@ -134,7 +160,7 @@ enum GoalDataBuilder {
                     doneToday: kr.entries.filter { $0.at >= today }.reduce(0) { $0 + $1.amount },
                     goalTitle: goal.title, projectID: goal.projectID,
                     start: goal.startDate, deadline: goal.deadline, isBossFight: goal.isBossFight,
-                    priorityBoost: boost
+                    priorityBoost: boost, schedule: plans[kr.id]
                 )
             }
         }
@@ -161,7 +187,8 @@ enum GoalDataBuilder {
         for lever in levers {
             for goal in goals where goal.status == .active {
                 guard let kr = goal.keyResults.first(where: { $0.id == lever.id }), kr.kind == .count else { continue }
-                let pace = GoalPacing.pace(target: kr.target, done: kr.done, start: goal.startDate, deadline: goal.deadline, now: now)
+                let pace = GoalPacing.pace(target: kr.target, done: kr.done, start: goal.startDate, deadline: goal.deadline,
+                                           now: now, schedule: schedules([goal], now: now)[kr.id])
                 return CoachGoalFact(
                     goalTitle: goal.title, resultTitle: kr.title,
                     done: Int(kr.done.rounded()), target: Int(kr.target.rounded()),

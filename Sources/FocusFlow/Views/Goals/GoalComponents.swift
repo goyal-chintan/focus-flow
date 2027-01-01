@@ -91,6 +91,8 @@ struct GoalCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showNumbers = false
     @State private var showChart = false
+    /// Bumped by the header's search button; the task list focuses its search field.
+    @State private var searchFocusRequest = 0
 
     var body: some View {
         let summary = GoalDataBuilder.summary(goal, now: now)
@@ -157,7 +159,7 @@ struct GoalCard: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint(showNumbers ? "Hide the totals" : "Show each total and its history")
+            .accessibilityHint(showNumbers ? "Hide the totals" : "Show each total, the goal's tasks with a search, and the history")
             if showNumbers {
                 VStack(spacing: 14) {
                     ForEach(Array(zip(results, summary.keyResults)), id: \.0.id) { pair in
@@ -165,6 +167,8 @@ struct GoalCard: View {
                     }
                 }
                 .transition(.opacity)
+                GoalTasksSearchSection(goal: goal, focusRequest: searchFocusRequest)
+                    .transition(.opacity)
                 HStack(alignment: .top) {
                     chartToggle(summary)
                     if let onPickReminders {
@@ -179,10 +183,11 @@ struct GoalCard: View {
         }
     }
 
-    /// "Total 28 of 40 · history", or "Totals and history" for several numbers.
+    /// "Total 28 of 40 · tasks & history", or "Totals, tasks and history" for several numbers.
+    /// The disclosure also holds the goal's task list and its search.
     static func totalsLabel(_ results: [GoalKeyResult], summary: GoalPacing.GoalSummary) -> String {
-        guard results.count == 1, let pace = summary.keyResults.first else { return "Totals and history" }
-        return "Total \(KeyResultRow.number(pace.done)) of \(KeyResultRow.number(pace.target)) · history"
+        guard results.count == 1, let pace = summary.keyResults.first else { return "Totals, tasks and history" }
+        return "Total \(KeyResultRow.number(pace.done)) of \(KeyResultRow.number(pace.target)) · tasks & history"
     }
 
     /// The whole row opens and closes the chart, not only its chevron.
@@ -237,6 +242,22 @@ struct GoalCard: View {
                 Text(subtitle(summary)).ffText(.caption).lineLimit(1)
             }
             Spacer(minLength: FFSpace.s)
+            if !goal.keyResults.isEmpty {
+                // Find a task in this goal (1 Jan 2027): opens the list and focuses its search.
+                Button {
+                    withAnimation(FFAnimation.gated(FFAnimation.control, reduceMotion: reduceMotion)) { showNumbers = true }
+                    searchFocusRequest += 1
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Find a task in this goal")
+                .accessibilityLabel("Find a task in \(goal.title)")
+            }
             if let onEdit {
                 Button("Edit", action: onEdit)
                     .buttonStyle(.bordered)
